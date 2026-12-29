@@ -82,8 +82,59 @@ class TestCommands(unittest.TestCase):
         self.assertIn("no charge made", reply.text)
         self.assertIsNotNone(reply.invoice)
         self.assertEqual(reply.invoice["currency"], "XTR")
+        self.assertEqual(reply.invoice["provider_token"], "")
+        self.assertEqual(len(reply.invoice["prices"]), 1)
         self.assertEqual(reply.invoice["prices"][0]["amount"], 100)
-        self.assertFalse(self.bot.db.is_premium(1))  # stub grants nothing
+        self.assertEqual(reply.invoice["payload"], "premium30:v1:1:100")
+        self.assertNotIn("subscription_period", reply.invoice)  # no auto-renew
+        self.assertFalse(self.bot.db.is_premium(1))  # invoice alone grants nothing
+
+    def test_pre_checkout_validation(self):
+        bot = make_bot(enable_stars_invoice=True)
+        payload = bot.premium_payload(1)
+        self.assertEqual(bot.validate_pre_checkout(1, payload, "XTR", 100), (True, ""))
+        self.assertFalse(bot.validate_pre_checkout(2, payload, "XTR", 100)[0])  # other user
+        self.assertFalse(bot.validate_pre_checkout(1, payload, "USD", 100)[0])
+        self.assertFalse(bot.validate_pre_checkout(1, payload, "XTR", 99)[0])
+        self.assertFalse(bot.validate_pre_checkout(1, "premium:1", "XTR", 100)[0])
+        off = make_bot()  # payments closed
+        self.assertFalse(off.validate_pre_checkout(1, off.premium_payload(1), "XTR", 100)[0])
+
+    def test_payment_idempotent_and_admin_notify(self):
+        bot = make_bot(enable_stars_invoice=True)
+        payload = bot.premium_payload(1)
+        r = bot.on_successful_payment(1, charge_id="chgX", stars=100, now=NOW,
+                                      currency="XTR", payload=payload)
+        self.assertIn("Premium activated until", r.text)
+        self.assertEqual(r.forwards[0][0], 999)  # admin notified
+        self.assertIn("100 Stars", r.forwards[0][1])
+        until1 = bot.db.premium_until(1)
+        r2 = bot.on_successful_payment(1, charge_id="chgX", stars=100, now=NOW,
+                                       currency="XTR", payload=payload)
+        self.assertIn("already recorded", r2.text)
+        self.assertEqual(bot.db.premium_until(1), until1)  # no double-extend
+        self.assertEqual(bot.db.stats()["payments"], 1)
+        self.assertEqual(bot.db.stats()["stars_total"], 100)
+        # mismatched payment grants nothing
+        r3 = bot.on_successful_payment(7, charge_id="chgY", stars=5, now=NOW,
+                                       currency="XTR", payload=bot.premium_payload(7))
+        self.assertIn("not matched", r3.text)
+        self.assertFalse(bot.db.is_premium(7, NOW))
+
+    def test_paysupport_and_live_wording(self):
+        bot = make_bot(enable_stars_invoice=True)
+        r = bot.handle(1, 1, "/paysupport paid but no premium", now=NOW)
+        self.assertIn("sent to the maker", r.text)
+        self.assertIn("Payment support", r.forwards[0][1])
+        self.assertIn("/paysupport", bot.handle(1, 1, "/help", now=NOW).text)
+        terms = bot.handle(1, 1, "/terms", now=NOW).text
+        self.assertIn("Premium is LIVE: 100 Telegram Stars for 30 days", terms)
+        self.assertIn("NO auto-renew", terms)
+        pricing = bot.handle(1, 1, "/pricing", now=NOW).text
+        self.assertIn("100 Telegram Stars / 30 days", pricing)
+        self.assertIn("Tap /premium to pay", pricing)
+        prem = bot.handle(1, 1, "/premium", now=NOW)
+        self.assertIn("Tap Pay", prem.text)
 
     def test_admin_grant_bypasses_limits(self):
         self.assertIn("Admin only", self.say("/grant 1").text)
@@ -103,6 +154,7 @@ class TestCommands(unittest.TestCase):
         r2 = self.bot.handle(999, 999, "/feedback note", now=NOW)
         self.assertEqual(r2.forwards, [])
         self.assertIn("not charging yet", self.say("/terms").text)
+        self.assertIn("/paysupport", self.say("/terms").text)
         self.assertIn("Oracle VM", self.say("/privacy").text)
         self.assertIn("/feedback", self.say("/help").text)
 

@@ -37,9 +37,32 @@ class TelegramAPI:
         """Telegram Stars invoice. Only called when ENABLE_STARS_INVOICE=1."""
         return self.call("sendInvoice", {"chat_id": chat_id, **invoice})
 
-    def answer_pre_checkout(self, query_id: str, ok: bool = True) -> dict:
-        return self.call("answerPreCheckoutQuery",
-                         {"pre_checkout_query_id": query_id, "ok": ok})
+    def answer_pre_checkout(self, query_id: str, ok: bool = True,
+                            error_message: str = "") -> dict:
+        payload = {"pre_checkout_query_id": query_id, "ok": ok}
+        if not ok:
+            payload["error_message"] = error_message or "Order cannot be completed."
+        return self.call("answerPreCheckoutQuery", payload)
+
+    def create_invoice_link(self, invoice: dict) -> dict:
+        """createInvoiceLink: same Stars fields, no chat_id/start_parameter."""
+        fields = {k: invoice[k] for k in
+                  ("title", "description", "payload", "provider_token",
+                   "currency", "prices") if k in invoice}
+        return self.call("createInvoiceLink", fields)
+
+    def get_my_star_balance(self) -> dict:
+        return self.call("getMyStarBalance", {})
+
+    def set_my_commands(self, commands: list[dict]) -> dict:
+        return self.call("setMyCommands", {"commands": commands})
+
+    def set_my_description(self, description: str) -> dict:
+        return self.call("setMyDescription", {"description": description})
+
+    def set_my_short_description(self, description: str) -> dict:
+        return self.call("setMyShortDescription",
+                         {"short_description": description})
 
     def refund_star_payment(self, user_id: int, charge_id: str) -> dict:
         """Refund a Telegram Stars payment (admin /refund path only)."""

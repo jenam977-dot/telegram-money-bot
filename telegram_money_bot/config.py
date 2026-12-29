@@ -28,10 +28,12 @@ class Config:
     ai_gateway_key: str = ""
     ai_model: str = "auto"
 
-    # Premium placeholder. Invoice sending stays OFF unless explicitly enabled.
+    # Premium: one-time 30 days, NO auto-renew. Invoice sending is
+    # gated by ENABLE_STARS_INVOICE=1 in the environment.
     enable_stars_invoice: bool = False
-    premium_stars: int = 100          # Telegram Stars / month (placeholder)
-    premium_label: str = "Premium (1 month)"
+    premium_stars: int = 100          # Telegram Stars per 30 days
+    premium_days: int = 30
+    premium_label: str = "Premium (30 days)"
 
     # Free-plan limits
     free_link_limit: int = 20

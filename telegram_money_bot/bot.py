@@ -24,20 +24,37 @@ HELP = """Commands:
  /reminders - pending reminders
  /ai <question> - ask AI
  /feedback <text> - send feedback to the maker
+ /paysupport <text> - payment help / refund request
  /terms - terms of use
  /privacy - privacy note"""
 
 
-TERMS = """Terms (short, honest):
+def terms_text(stars: int, days: int, live: bool) -> str:
+    price = (f"Premium is LIVE: {stars} Telegram Stars for {days} days "
+             "(one-time payment, NO auto-renew). Paying again extends "
+             "your Premium by another "
+             f"{days} days." if live else
+             "Premium is not charging yet. No payment is taken today.")
+    return f"""Terms (short, honest):
 - Free plan: save links, set reminders, ask AI within free limits.
-- Premium is planned, not charging yet. No payment is taken today.
+- {price}
+- Premium = unlimited links/reminders and higher AI use for the paid period.
+- By paying you confirm you have read and agree to these terms (/terms).
+- Refunds: message /paysupport <reason> within 7 days of payment if
+  Premium did not activate or the bot was unusable; approved refunds are
+  returned in Telegram Stars and Premium is removed. Telegram support
+  cannot help with purchases in this bot - use /paysupport here.
 - Use the bot for your own links/reminders. Do not spam or abuse it.
 - The bot is provided as-is by an independent maker; it may change or stop.
-- Questions or problems: /feedback <text>"""
+- Questions or problems: /feedback <text> or /paysupport <text>"""
+
 
 PRIVACY = """Privacy (short, honest):
-- Stored on the maker's own Oracle VM: your Telegram user id/username,
-  saved links, reminders, AI usage count and feedback you send.
+- Stored on the maker's own server (Oracle VM): your Telegram user
+  id/username, saved links, reminders, AI usage count, feedback you send,
+  and payment records (Telegram charge id, Stars amount, Premium expiry)
+  needed to activate Premium and process refunds. No card details ever
+  reach this bot - payment is inside Telegram (Telegram Stars).
 - AI questions are sent to the maker's AI gateway to get an answer.
 - Nothing is sold. No ads tracking in this bot.
 - Delete saved links anytime: /delete_link <id> (see /links).
@@ -94,7 +111,11 @@ class Bot:
             "/grant": lambda: self._grant(user_id, arg),
             "/feedback": lambda: self._feedback(user_id, username, arg, now),
             "/stats": lambda: self._stats(user_id),
-            "/terms": lambda: Reply(TERMS),
+            "/terms": lambda: Reply(terms_text(
+                self.config.premium_stars, self.config.premium_days,
+                self.config.enable_stars_invoice)),
+            "/paysupport": lambda: self._paysupport(user_id, username, arg, now),
+            "/support": lambda: self._paysupport(user_id, username, arg, now),
             "/privacy": lambda: Reply(PRIVACY),
             "/refund": lambda: self._refund(user_id, arg),
         }
@@ -110,8 +131,11 @@ class Bot:
             "Free: "
             f"{c.free_link_limit} links, {c.free_reminder_limit} reminders, "
             f"{c.free_ai_per_day} AI questions/day.\n"
-            f"Premium (planned): unlimited, {c.premium_stars} Telegram Stars/month.\n"
-            + ("Tap /premium to upgrade." if c.enable_stars_invoice
+            f"Premium: unlimited links/reminders + higher AI, "
+            f"{c.premium_stars} Telegram Stars / {c.premium_days} days "
+            "(one-time, no auto-renew).\n"
+            + ("Tap /premium to pay with Telegram Stars. /terms before paying."
+               if c.enable_stars_invoice
                else "Premium is not charging yet - everything above is free today."))
 
     def _status(self, user_id: int, now: int) -> Reply:
@@ -130,23 +154,65 @@ class Bot:
             f"AI today: {self.db.ai_count_today(user_id, self._day(now))}"
             + ("" if premium else f"/{c.free_ai_per_day}"))
 
-    def _premium(self, user_id: int, now: int | None = None) -> Reply:
-        if self.db.is_premium(user_id, now):
-            return Reply("You already have Premium. Thank you!")
+    def premium_payload(self, user_id: int) -> str:
         c = self.config
-        # Telegram Stars invoice payload. Sending is gated in __main__ by
-        # ENABLE_STARS_INVOICE=1; by default this is a stub, no real payment.
+        return f"premium{c.premium_days}:v1:{user_id}:{c.premium_stars}"
+
+    def _premium(self, user_id: int, now: int | None = None) -> Reply:
+        c = self.config
+        already = self.db.is_premium(user_id, now)
+        # Telegram Stars invoice (digital goods): currency XTR, empty
+        # provider_token, exactly one LabeledPrice. Sending is gated in
+        # __main__ by ENABLE_STARS_INVOICE=1.
         invoice = {
             "title": c.premium_label,
-            "description": "Unlimited links, reminders and AI for 1 month.",
-            "payload": f"premium:{user_id}",
+            "description": (f"Unlimited links, reminders and higher AI for "
+                            f"{c.premium_days} days. One-time, no auto-renew. "
+                            "Terms: /terms  Payment help: /paysupport"),
+            "payload": self.premium_payload(user_id),
+            "provider_token": "",  # empty for Telegram Stars (official API)
             "currency": "XTR",  # Telegram Stars
             "prices": [{"label": c.premium_label, "amount": c.premium_stars}],
+            "start_parameter": "premium30",
         }
-        note = ("Invoice ready." if c.enable_stars_invoice
-                else "Premium is planned, not charging yet - no charge made.")
-        return Reply(f"Premium: {c.premium_stars} Stars/month. {note}",
+        if not c.enable_stars_invoice:
+            prefix = "You already have Premium. " if already else ""
+            return Reply(f"{prefix}Premium: {c.premium_stars} Stars / {c.premium_days} days. "
+                         "Premium is not charging yet - no charge made.",
+                         invoice=invoice)
+        note = ("You already have Premium - paying again extends it by "
+                f"{c.premium_days} days." if already else
+                "Tap Pay on the invoice below to pay with Telegram Stars.")
+        return Reply(f"Premium: {c.premium_stars} Telegram Stars / "
+                     f"{c.premium_days} days (one-time, no auto-renew). {note}",
                      invoice=invoice)
+
+    def validate_pre_checkout(self, user_id: int, payload: str,
+                              currency: str, total_amount: int) -> tuple[bool, str]:
+        """Fast local validation only (must answer within 10 seconds)."""
+        c = self.config
+        if not c.enable_stars_invoice:
+            return False, "Premium payments are not open yet. No charge made."
+        if currency != "XTR":
+            return False, "This invoice must be paid in Telegram Stars (XTR)."
+        if total_amount != c.premium_stars:
+            return False, "Invoice amount does not match the Premium price. Send /premium for a fresh invoice."
+        if payload != self.premium_payload(user_id):
+            return False, "This invoice is not valid for your account. Send /premium in this bot for your own invoice."
+        return True, ""
+
+    def _paysupport(self, user_id: int, username: str, arg: str, now: int) -> Reply:
+        if not arg:
+            return Reply("Payment help: /paysupport <what happened>. "
+                         "For a refund request include the date and Stars amount. "
+                         "Telegram support cannot help with purchases in this bot.")
+        fid = self.db.add_feedback(user_id, username, f"[paysupport] {arg[:1900]}", now=now)
+        who = f"@{username}" if username else f"user {user_id}"
+        forwards = [(admin, f"Payment support #{fid} from {who}:\n{arg[:1900]}")
+                    for admin in sorted(self.config.admin_ids) if admin != user_id]
+        return Reply("Thanks! Payment support request saved" +
+                     (" and sent to the maker." if forwards else "."),
+                     forwards=forwards)
 
     def _grant(self, user_id: int, arg: str) -> Reply:
         """Admin-only manual premium grant (testing/support, not payment)."""
@@ -189,7 +255,8 @@ class Bot:
             f"Reminders: {st['reminders_pending']} pending / {st['reminders_total']} total\n"
             f"AI calls: {st['ai_calls']}\n"
             f"Feedback: {st['feedback']}\n"
-            f"Payments: {st['payments']}")
+            f"Payments: {st['payments']} ({st['stars_total']} Stars received, "
+            f"{st['payments_refunded']} refunded)")
 
     def _refund(self, user_id: int, arg: str) -> Reply:
         """Admin-only Stars refund path. Executed in __main__ via
@@ -203,16 +270,33 @@ class Bot:
             return Reply("Usage: /refund <user_id> [telegram_payment_charge_id]")
         charge_id = bits[1] if len(bits) > 1 else self.db.latest_charge_id(target)
         if not charge_id:
-            return Reply("No recorded Stars charge for that user - nothing to refund. "
-                         "Premium is not charging yet.")
+            return Reply("No recorded Stars charge for that user - nothing to refund.")
         return Reply(f"Refunding Stars charge for user {target}...",
                      refund={"user_id": target, "charge_id": charge_id})
 
     def on_successful_payment(self, user_id: int, charge_id: str = "",
-                              stars: int = 0, now: int | None = None) -> Reply:
-        until = self.db.record_payment(user_id, charge_id, stars, days=30, now=now)
+                              stars: int = 0, now: int | None = None,
+                              currency: str = "XTR", payload: str = "",
+                              username: str = "") -> Reply:
+        # Grant ONLY on successful_payment, after validating it matches
+        # our invoice. Duplicate charge ids never extend twice.
+        ok, err = self.validate_pre_checkout(user_id, payload, currency, stars) \
+            if payload else (currency == "XTR" and stars == self.config.premium_stars,
+                             "Payment did not match the Premium invoice.")
+        if not ok:
+            return Reply(f"Payment received but not matched: {err} "
+                         "Send /paysupport with the date/amount and the maker will fix or refund it.")
+        until, created = self.db.record_payment(
+            user_id, charge_id, stars, days=self.config.premium_days, now=now)
         date = datetime.fromtimestamp(until, tz=timezone.utc).strftime("%Y-%m-%d")
-        return Reply(f"Premium activated until {date} UTC. Thank you!")
+        if not created:
+            return Reply(f"Payment already recorded. Premium until {date} UTC.")
+        who = f"@{username}" if username else f"user {user_id}"
+        forwards = [(admin, f"New Premium payment: {stars} Stars from {who}. "
+                            f"Premium until {date} UTC.")
+                    for admin in sorted(self.config.admin_ids) if admin != user_id]
+        return Reply(f"Premium activated until {date} UTC. Thank you!",
+                     forwards=forwards)
 
     # --- links ---------------------------------------------------------
     def _save(self, user_id: int, text: str, now: int | None = None) -> Reply:

@@ -64,6 +64,11 @@ class DB:
             """
         )
         self.conn.commit()
+        # Idempotency: one row per Telegram charge id (empty ids exempt).
+        self.conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_charge "
+            "ON payments(charge_id) WHERE charge_id<>''")
+        self.conn.commit()
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(users)")}
         for col, ddl in (("premium_until", "INTEGER"),
                          ("last_seen_at", "INTEGER DEFAULT 0"),
@@ -131,17 +136,37 @@ class DB:
         self.conn.commit()
         return until
 
+    def payment_by_charge(self, charge_id: str):
+        if not charge_id:
+            return None
+        return self.conn.execute(
+            "SELECT * FROM payments WHERE charge_id=?", (charge_id,)).fetchone()
+
     def record_payment(self, user_id: int, charge_id: str = "",
                        stars: int = 0, days: int = 30,
-                       now: int | None = None) -> int:
-        """Record a successful Stars payment; premium extends by `days`."""
+                       now: int | None = None) -> tuple[int, bool]:
+        """Record a successful Stars payment; premium extends by `days`.
+
+        Idempotent by charge_id: a duplicate successful_payment update
+        returns (existing_premium_until, False) and does NOT extend again.
+        Returns (premium_until, newly_recorded)."""
         now = int(time.time()) if now is None else now
+        existing = self.payment_by_charge(charge_id)
+        if existing is not None:
+            return int(existing["premium_until"] or 0), False
         until = self.set_premium(user_id, True, days=days, now=now)
-        self.conn.execute(
-            "INSERT INTO payments(user_id, charge_id, stars, created_at, premium_until) "
-            "VALUES(?,?,?,?,?)", (user_id, charge_id or "", stars, now, until))
-        self.conn.commit()
-        return until
+        try:
+            self.conn.execute(
+                "INSERT INTO payments(user_id, charge_id, stars, created_at, premium_until) "
+                "VALUES(?,?,?,?,?)", (user_id, charge_id or "", stars, now, until))
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            existing = self.payment_by_charge(charge_id)
+            if existing is not None:
+                return int(existing["premium_until"] or 0), False
+            raise
+        return until, True
 
     def mark_refunded(self, user_id: int, charge_id: str = "") -> bool:
         if charge_id:
@@ -187,6 +212,8 @@ class DB:
             "ai_calls": q("SELECT COALESCE(SUM(count),0) c FROM ai_usage"),
             "feedback": q("SELECT COUNT(*) c FROM feedback"),
             "payments": q("SELECT COUNT(*) c FROM payments WHERE refunded=0"),
+            "stars_total": q("SELECT COALESCE(SUM(stars),0) c FROM payments WHERE refunded=0"),
+            "payments_refunded": q("SELECT COUNT(*) c FROM payments WHERE refunded=1"),
         }
 
     def user_count(self) -> int:

@@ -21,7 +21,8 @@ no open ports, no webhook needed.
 | `/reminders` | List pending reminders |
 | `/ai <question>` | Ask AI (optional gateway, see below) |
 | `/status` | Your plan and usage vs free limits |
-| `/pricing` `/premium` | Free vs premium |
+| `/pricing` `/premium` | Free vs premium / buy Premium with Telegram Stars |
+| `/paysupport <reason>` | Payment support / refund request |
 | `/feedback <text>` | Send feedback to the maker |
 | `/stats` | Bot stats (admin only) |
 | `/terms` `/privacy` | Terms of use / privacy note |
@@ -32,10 +33,15 @@ no open ports, no webhook needed.
 - 5 pending reminders
 - 5 AI questions per day
 
-Premium (unlimited) is **planned, not charging yet** — the Telegram Stars
-invoice code ships as a stub, off by default (`ENABLE_STARS_INVOICE=0`),
-so `/premium` shows the planned price but sends no invoice and charges
-nothing.
+Premium is **live**: **100 Telegram Stars / 30 days**, one-time payment,
+**no auto-renew** (paying again extends +30 days). `/premium` sends a real
+Stars invoice (`currency: XTR`, empty `provider_token`); Premium is granted
+only on `successful_payment`, idempotent by charge id, with pre-checkout
+payload/amount/currency validation. `/paysupport` + `/terms` cover
+support/refunds. Self-hosters control it with `ENABLE_STARS_INVOICE`
+(`1` = real invoices, `0` = no invoice sent). See
+[PAYMENTS.md](PAYMENTS.md) for how Stars earnings, balance and
+Fragment/TON withdrawal work.
 
 ## Self-host your own
 
@@ -64,7 +70,7 @@ found by messaging @userinfobot; put it in `BOT_ADMIN_IDS`.
 ### 3. Run
 
 ```bash
-python3 -m unittest discover -s tests -v   # 13 tests, no token needed
+python3 -m unittest discover -s tests -v   # 16 tests, no token needed
 python3 -m telegram_money_bot
 ```
 
