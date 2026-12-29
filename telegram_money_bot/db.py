@@ -228,6 +228,12 @@ class DB:
         self.conn.commit()
         return int(cur.lastrowid)
 
+    def get_link(self, user_id: int, link_id: int) -> sqlite3.Row | None:
+        return self.conn.execute(
+            "SELECT * FROM links WHERE id=? AND user_id=?",
+            (link_id, user_id),
+        ).fetchone()
+
     def list_links(self, user_id: int, limit: int = 50) -> list[sqlite3.Row]:
         return self.conn.execute(
             "SELECT * FROM links WHERE user_id=? ORDER BY id DESC LIMIT ?",

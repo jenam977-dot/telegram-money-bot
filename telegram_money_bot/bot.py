@@ -21,6 +21,7 @@ HELP = """Commands:
  /links - list saved links
  /delete_link <id> - remove a saved link
  /remind <minutes> <text> - set a reminder
+ /resurface <link_id> <minutes> - bring a saved link back later (alias /bringback)
  /reminders - pending reminders
  /ai <question> - ask AI
  /feedback <text> - send feedback to the maker
@@ -106,6 +107,8 @@ class Bot:
             "/links": lambda: self._links(user_id),
             "/delete_link": lambda: self._delete_link(user_id, arg),
             "/remind": lambda: self._remind(user_id, chat_id, arg, now),
+            "/resurface": lambda: self._resurface(user_id, chat_id, arg, now),
+            "/bringback": lambda: self._resurface(user_id, chat_id, arg, now),
             "/reminders": lambda: self._reminders(user_id, now),
             "/ai": lambda: self._ai(user_id, arg, now),
             "/grant": lambda: self._grant(user_id, arg),
@@ -311,7 +314,10 @@ class Bot:
                 and self.db.count_links(user_id) >= self.config.free_link_limit):
             return Reply("Free link limit reached. /premium for unlimited.")
         link_id = self.db.add_link(user_id, url, title)
-        return Reply(f"Saved #{link_id}: {url}")
+        return Reply(
+            f"Saved #{link_id}: {url}\n"
+            f"Tip: /resurface {link_id} 1440 brings it back in a day "
+            f"(or /resurface {link_id} <minutes>).")
 
     def _links(self, user_id: int) -> Reply:
         rows = self.db.list_links(user_id)
@@ -346,6 +352,31 @@ class Bot:
             return Reply("Free reminder limit reached. /premium for unlimited.")
         rid = self.db.add_reminder(user_id, chat_id, bits[1], now + minutes * 60)
         return Reply(f"Reminder #{rid} in {minutes} min: {bits[1]}")
+
+    def _resurface(self, user_id: int, chat_id: int, arg: str, now: int) -> Reply:
+        """Schedule a reminder that brings a saved link back (title + URL)."""
+        bits = arg.split()
+        if len(bits) < 2:
+            return Reply("Usage: /resurface <link_id> <minutes> "
+                         "(see /links for ids; e.g. /resurface 3 1440)")
+        try:
+            link_id, minutes = int(bits[0]), int(bits[1])
+        except ValueError:
+            return Reply("Link id and minutes must be numbers. /resurface 3 1440")
+        if not 1 <= minutes <= 10080:
+            return Reply("Minutes must be 1-10080 (7 days).")
+        link = self.db.get_link(user_id, link_id)
+        if link is None:
+            return Reply(f"Link #{link_id} not found. See /links.")
+        if (not self.db.is_premium(user_id, now)
+                and self.db.count_pending_reminders(user_id)
+                >= self.config.free_reminder_limit):
+            return Reply("Free reminder limit reached. /premium for unlimited.")
+        label = f"{link['title']} - " if link["title"] else ""
+        text = f"Resurfacing link #{link_id}: {label}{link['url']}"
+        rid = self.db.add_reminder(user_id, chat_id, text, now + minutes * 60)
+        return Reply(f"Reminder #{rid} in {minutes} min will bring back "
+                     f"link #{link_id}: {label}{link['url']}")
 
     def _reminders(self, user_id: int, now: int) -> Reply:
         rows = self.db.list_reminders(user_id)

@@ -18,6 +18,7 @@ no open ports, no webhook needed.
 | `/links` | List your saved links |
 | `/delete_link <id>` | Remove a saved link |
 | `/remind <minutes> <text>` | Set a reminder |
+| `/resurface <link_id> <minutes>` (alias `/bringback`) | Bring a saved link back later — the reminder contains its title + URL |
 | `/reminders` | List pending reminders |
 | `/ai <question>` | Ask AI (optional gateway, see below) |
 | `/status` | Your plan and usage vs free limits |
@@ -70,7 +71,7 @@ found by messaging @userinfobot; put it in `BOT_ADMIN_IDS`.
 ### 3. Run
 
 ```bash
-python3 -m unittest discover -s tests -v   # 16 tests, no token needed
+python3 -m unittest discover -s tests -v   # 18 tests, no token needed
 python3 -m telegram_money_bot
 ```
 

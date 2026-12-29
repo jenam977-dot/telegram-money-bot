@@ -199,6 +199,36 @@ class TestCommands(unittest.TestCase):
         self.assertIn("7 days", r.text)
         self.assertTrue(self.bot.db.is_premium(5))
 
+    def test_resurface_link_reminder(self):
+        saved = self.say("/save https://example.com Read Later").text
+        self.assertIn("Saved #1", saved)
+        self.assertIn("/resurface 1 1440", saved)  # tip on save
+        self.assertIn("#1 Read Later - https://example.com",
+                      self.say("/links").text)  # ids shown
+        self.assertIn("/resurface", self.say("/help").text)
+        r = self.say("/resurface 1 60").text
+        self.assertIn("bring back link #1", r)
+        self.assertIn("Read Later", r)
+        self.assertIn("https://example.com", r)
+        self.assertIn("Resurfacing link #1", self.say("/reminders").text)
+        self.assertEqual(self.bot.due_reminders(NOW + 59 * 60), [])
+        due = self.bot.due_reminders(NOW + 60 * 60)
+        self.assertEqual(len(due), 1)
+        self.assertIn("Read Later", due[0]["text"])  # delivery has title
+        self.assertIn("https://example.com", due[0]["text"])  # and URL
+
+    def test_bringback_alias_and_errors(self):
+        self.say("/save https://example.org")
+        self.assertIn("bring back link #1", self.say("/bringback 1 30").text)
+        # free reminder limit (1 in test config) applies to resurface too
+        self.assertIn("limit reached", self.say("/resurface 1 30").text)
+        self.assertIn("Usage", self.say("/resurface 1", user=2).text)
+        self.assertIn("numbers", self.say("/resurface x y", user=2).text)
+        self.assertIn("1-10080", self.say("/resurface 1 0", user=2).text)
+        self.assertIn("not found", self.say("/resurface 99 30", user=2).text)
+        # another user's link cannot be resurfaced
+        self.assertIn("not found", self.say("/resurface 1 30", user=2).text)
+
     def test_users_isolated(self):
         self.say("/save https://mine.example.com", user=1)
         self.assertIn("No saved links", self.say("/links", user=2).text)
