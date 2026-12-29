@@ -40,6 +40,10 @@ def main() -> None:
             ("bringback", "Bring a saved link back later"),
             ("reminders", "Pending reminders"),
             ("search", "Search saved links"),
+            ("tag", "Links with a tag"), ("tags", "All your tags"),
+            ("summarize", "AI summary of a saved link"),
+            ("random", "Random saved link"),
+            ("digest", "Your week summary"),
             ("today", "Today: links + reminders"),
             ("export", "Export links as text"),
             ("ai", "Ask AI"), ("feedback", "Send feedback"),
@@ -49,7 +53,7 @@ def main() -> None:
         api.set_my_commands([{"command": c, "description": d} for c, d in cmds])
         if config.enable_stars_invoice:
             api.set_my_description(
-                "Save links, set reminders and ask AI inside Telegram. "
+                "Save links with tags, AI summaries, reminders and AI chat inside Telegram. "
                 "Free plan included. Premium: 100 Telegram Stars / 30 days "
                 "(one-time, no auto-renew) via /premium. Terms: /terms. "
                 "Payment help: /paysupport.")
@@ -57,7 +61,7 @@ def main() -> None:
                 "Link saver + reminders + AI. Free; Premium 100 Stars/30 days.")
         else:
             api.set_my_description(
-                "Save links, set reminders and ask AI inside Telegram. "
+                "Save links with tags, AI summaries, reminders and AI chat inside Telegram. "
                 "Free plan included. Feedback: /feedback.")
             api.set_my_short_description("Link saver + reminders + AI. Free.")
     except Exception as exc:

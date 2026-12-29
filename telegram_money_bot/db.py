@@ -69,10 +69,17 @@ class DB:
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_charge "
             "ON payments(charge_id) WHERE charge_id<>''")
         self.conn.commit()
+        lcols = {r[1] for r in self.conn.execute("PRAGMA table_info(links)")}
+        if "tags" not in lcols:
+            self.conn.execute("ALTER TABLE links ADD COLUMN tags TEXT DEFAULT ''")
+        rcols = {r[1] for r in self.conn.execute("PRAGMA table_info(reminders)")}
+        if "created_at" not in rcols:
+            self.conn.execute("ALTER TABLE reminders ADD COLUMN created_at INTEGER DEFAULT 0")
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(users)")}
         for col, ddl in (("premium_until", "INTEGER"),
                          ("last_seen_at", "INTEGER DEFAULT 0"),
-                         ("interactions", "INTEGER DEFAULT 0")):
+                         ("interactions", "INTEGER DEFAULT 0"),
+                         ("onboarded", "INTEGER DEFAULT 0")):
             if col not in cols:
                 self.conn.execute(f"ALTER TABLE users ADD COLUMN {col} {ddl}")
         self.conn.commit()
@@ -221,10 +228,10 @@ class DB:
 
     # --- links -----------------------------------------------------------
     def add_link(self, user_id: int, url: str, title: str = "",
-                 now: int | None = None) -> int:
+                 now: int | None = None, tags: str = "") -> int:
         cur = self.conn.execute(
-            "INSERT INTO links(user_id, url, title, created_at) VALUES(?,?,?,?)",
-            (user_id, url, title, int(time.time()) if now is None else now),
+            "INSERT INTO links(user_id, url, title, created_at, tags) VALUES(?,?,?,?,?)",
+            (user_id, url, title, int(time.time()) if now is None else now, tags),
         )
         self.conn.commit()
         return int(cur.lastrowid)
@@ -245,9 +252,9 @@ class DB:
         esc = word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         return self.conn.execute(
             "SELECT * FROM links WHERE user_id=? AND "
-            "(title LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\') "
+            "(title LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\') "
             "ORDER BY id DESC LIMIT ?",
-            (user_id, f"%{esc}%", f"%{esc}%", limit)).fetchall()
+            (user_id, f"%{esc}%", f"%{esc}%", f"%{esc}%", limit)).fetchall()
 
     def count_links(self, user_id: int) -> int:
         return self.conn.execute(
@@ -261,11 +268,45 @@ class DB:
         self.conn.commit()
         return cur.rowcount > 0
 
+    def links_by_tag(self, user_id: int, tag: str, limit: int = 50):
+        esc = tag.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return self.conn.execute(
+            "SELECT * FROM links WHERE user_id=? AND "
+            "(',' || tags || ',') LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT ?",
+            (user_id, f"%,{esc},%", limit)).fetchall()
+
+    def tag_counts(self, user_id: int) -> list[tuple[str, int]]:
+        counts: dict[str, int] = {}
+        for r in self.conn.execute(
+                "SELECT tags FROM links WHERE user_id=? AND tags<>''", (user_id,)):
+            for t in r["tags"].split(","):
+                if t:
+                    counts[t] = counts.get(t, 0) + 1
+        return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+
+    def random_link(self, user_id: int):
+        return self.conn.execute(
+            "SELECT * FROM links WHERE user_id=? ORDER BY RANDOM() LIMIT 1",
+            (user_id,)).fetchone()
+
+    def links_since(self, user_id: int, since: int) -> int:
+        return self.conn.execute(
+            "SELECT COUNT(*) c FROM links WHERE user_id=? AND created_at>=?",
+            (user_id, since)).fetchone()["c"]
+
+    def set_onboarded(self, user_id: int) -> None:
+        self.upsert_user(user_id)
+        self.conn.execute("UPDATE users SET onboarded=1 WHERE user_id=?", (user_id,))
+        self.conn.commit()
+
     # --- reminders -------------------------------------------------------
-    def add_reminder(self, user_id: int, chat_id: int, text: str, due_at: int) -> int:
+    def add_reminder(self, user_id: int, chat_id: int, text: str, due_at: int,
+                     now: int | None = None) -> int:
         cur = self.conn.execute(
-            "INSERT INTO reminders(user_id, chat_id, text, due_at) VALUES(?,?,?,?)",
-            (user_id, chat_id, text, due_at),
+            "INSERT INTO reminders(user_id, chat_id, text, due_at, created_at) "
+            "VALUES(?,?,?,?,?)",
+            (user_id, chat_id, text, due_at,
+             int(time.time()) if now is None else now),
         )
         self.conn.commit()
         return int(cur.lastrowid)
@@ -297,6 +338,16 @@ class DB:
         self.conn.execute("UPDATE reminders SET sent=1 WHERE id=?", (reminder_id,))
         self.conn.commit()
 
+    def reminders_created_since(self, user_id: int, since: int) -> int:
+        return self.conn.execute(
+            "SELECT COUNT(*) c FROM reminders WHERE user_id=? AND created_at>=?",
+            (user_id, since)).fetchone()["c"]
+
+    def reminders_due_between(self, user_id: int, lo: int, hi: int) -> int:
+        return self.conn.execute(
+            "SELECT COUNT(*) c FROM reminders WHERE user_id=? AND sent=0 "
+            "AND due_at>=? AND due_at<?", (user_id, lo, hi)).fetchone()["c"]
+
     # --- AI usage --------------------------------------------------------
     def ai_count_today(self, user_id: int, day: str) -> int:
         row = self.conn.execute(
@@ -312,6 +363,12 @@ class DB:
         )
         self.conn.commit()
         return self.ai_count_today(user_id, day)
+
+    def ai_count_since(self, user_id: int, day: str) -> int:
+        row = self.conn.execute(
+            "SELECT COALESCE(SUM(count),0) c FROM ai_usage "
+            "WHERE user_id=? AND day>=?", (user_id, day)).fetchone()
+        return int(row["c"])
 
     def close(self) -> None:
         self.conn.close()

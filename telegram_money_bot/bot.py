@@ -3,13 +3,15 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 from .config import Config
 from .db import DB
 
 URL_RE = re.compile(r"^https?://[^\s]+$", re.I)
+TAG_RE = re.compile(r"#([A-Za-z0-9_][A-Za-z0-9_-]{0,29})")
+IST = timezone(timedelta(hours=5, minutes=30))
 
 HELP = """Commands:
  /start - welcome
@@ -17,13 +19,17 @@ HELP = """Commands:
  /status - your plan and usage
  /pricing - free vs premium
  /premium - upgrade (Telegram Stars)
- /save <url> [title] - save a link
+ /save <url> [title] [#tag] - save a link with tags
  /links - list saved links
+ /tag <name> - links with a tag; /tags - all your tags
+ /summarize <link_id> - AI summary of a saved link
+ /random - resurface a random saved link
+ /digest - your week in links/reminders/AI
  /search <word> - search saved links
  /today - today's links + reminders
  /export - export all links as text
  /delete_link <id> - remove a saved link
- /remind <minutes> <text> - set a reminder
+ /remind <minutes> <text> - reminder (also: /remind tomorrow 9am <text>, /remind in 2h <text>)
  /resurface <link_id> <minutes> - bring a saved link back later (alias /bringback)
  /reminders - pending reminders
  /ai <question> - ask AI
@@ -60,6 +66,8 @@ PRIVACY = """Privacy (short, honest):
   needed to activate Premium and process refunds. No card details ever
   reach this bot - payment is inside Telegram (Telegram Stars).
 - AI questions are sent to the maker's AI gateway to get an answer.
+  /summarize fetches the saved page's public text and sends it to the
+  same gateway for a summary.
 - Nothing is sold. No ads tracking in this bot.
 - Delete saved links anytime: /delete_link <id> (see /links).
 - For anything else, contact the maker: /feedback <text>"""
@@ -72,6 +80,15 @@ MENU_BUTTONS = [
      {"text": "🤖 Ask AI", "callback_data": "menu:ai"}],
     [{"text": "📅 Today", "callback_data": "menu:today"},
      {"text": "⭐ Premium", "callback_data": "menu:premium"}],
+    [{"text": "🎲 Random link", "callback_data": "menu:random"},
+     {"text": "🗞 Digest", "callback_data": "menu:digest"}],
+]
+
+ONBOARD_BUTTONS = [
+    [{"text": "1️⃣ Save a link", "callback_data": "onboard:1"}],
+    [{"text": "2️⃣ Bring it back later", "callback_data": "onboard:2"}],
+    [{"text": "3️⃣ Ask AI / Premium", "callback_data": "onboard:3"}],
+    [{"text": "✅ Done, show menu", "callback_data": "onboard:done"}],
 ]
 
 
@@ -89,6 +106,7 @@ class Bot:
     db: DB
     config: Config = field(default_factory=Config)
     ai: object | None = None  # object with .enabled and .ask(prompt)
+    fetcher: object | None = None  # callable url -> (title, text); default safe fetch
 
     # ------------------------------------------------------------------
     def _day(self, now: int) -> str:
@@ -97,24 +115,29 @@ class Bot:
     def handle(self, user_id: int, chat_id: int, text: str,
                username: str = "", now: int | None = None) -> Reply:
         now = int(time.time()) if now is None else now
+        existing = self.db.get_user(user_id)
+        is_new = existing is None or not existing["interactions"]
         self.db.upsert_user(user_id, username, touch=True, now=now)
         text = (text or "").strip()
         if not text:
             return Reply(HELP)
-        # Bare URL = quick-save.
-        if URL_RE.match(text):
+        # Bare URL (optionally with #tags / title) = quick-save.
+        if URL_RE.match(text.split(maxsplit=1)[0]):
             return self._save(user_id, f"/save {text}", now)
         parts = text.split(maxsplit=1)
         cmd = parts[0].lower().split("@")[0]
         arg = parts[1].strip() if len(parts) > 1 else ""
 
         handlers = {
-            "/start": lambda: Reply(
-                "Welcome! Save links, bring them back with reminders, ask AI.\n"
-                "Free plan included. Tap a button or just send a link to save it.",
-                buttons=MENU_BUTTONS),
+            "/start": lambda: self._start(user_id, is_new),
             "/help": lambda: Reply(HELP, buttons=MENU_BUTTONS),
             "/search": lambda: self._search(user_id, arg),
+            "/tag": lambda: self._tag(user_id, arg),
+            "/tags": lambda: self._tags(user_id),
+            "/summarize": lambda: self._summarize(user_id, arg, now),
+            "/summary": lambda: self._summarize(user_id, arg, now),
+            "/random": lambda: self._random(user_id),
+            "/digest": lambda: self._digest(user_id, now),
             "/today": lambda: self._today(user_id, now),
             "/export": lambda: self._export(user_id),
             "/status": lambda: self._status(user_id, now),
@@ -326,6 +349,8 @@ class Bot:
         self.db.upsert_user(user_id, username, touch=True, now=now)
         if data.startswith("snooze:"):
             return self._snooze(user_id, chat_id, data, now)
+        if data.startswith("onboard:"):
+            return self._onboard(user_id, data)
         actions = {
             "menu:save": lambda: Reply(
                 "Send me a link (just paste the URL) or:\n"
@@ -338,6 +363,8 @@ class Bot:
                                      buttons=MENU_BUTTONS),
             "menu:today": lambda: self._today(user_id, now),
             "menu:premium": lambda: self._premium(user_id, now),
+            "menu:random": lambda: self._random(user_id),
+            "menu:digest": lambda: self._digest(user_id, now),
         }
         fn = actions.get(data)
         return fn() if fn else Reply("Unknown button. /help", buttons=MENU_BUTTONS)
@@ -358,7 +385,7 @@ class Bot:
                 >= self.config.free_reminder_limit):
             return Reply("Free reminder limit reached. /premium for unlimited.")
         new_id = self.db.add_reminder(user_id, chat_id, row["text"],
-                                      now + minutes * 60)
+                                      now + minutes * 60, now=now)
         return Reply(f"Snoozed ⏰ Reminder #{new_id} in {minutes} min: {row['text']}")
 
     def _search(self, user_id: int, arg: str) -> Reply:
@@ -367,9 +394,7 @@ class Bot:
         rows = self.db.search_links(user_id, arg)
         if not rows:
             return Reply(f"No saved links match '{arg}'. /links")
-        return Reply("\n".join(
-            f"#{r['id']} {r['title'] + ' - ' if r['title'] else ''}{r['url']}"
-            for r in rows))
+        return Reply("\n".join(self._fmt_link(r) for r in rows))
 
     def _today(self, user_id: int, now: int) -> Reply:
         day_start = now - (now % 86400)  # UTC day
@@ -408,19 +433,37 @@ class Bot:
         if (not self.db.is_premium(user_id, now)
                 and self.db.count_links(user_id) >= self.config.free_link_limit):
             return Reply("Free link limit reached. /premium for unlimited.")
-        link_id = self.db.add_link(user_id, url, title, now=now)
+        tags = []
+        for t in TAG_RE.findall(title):
+            t = t.lower()
+            if t not in tags:
+                tags.append(t)
+        title = TAG_RE.sub("", title).strip()
+        title = re.sub(r"\s+", " ", title)
+        link_id = self.db.add_link(user_id, url, title, now=now,
+                                   tags=",".join(tags))
+        tag_note = (" Tags: " + " ".join("#" + t for t in tags)) if tags else ""
         return Reply(
-            f"Saved #{link_id}: {url}\n"
-            f"Tip: /resurface {link_id} 1440 brings it back in a day "
-            f"(or /resurface {link_id} <minutes>).")
+            f"Saved #{link_id}: {url}{tag_note}\n"
+            f"Tip: /resurface {link_id} 1440 brings it back in a day, "
+            f"/summarize {link_id} for an AI summary.")
+
+    @staticmethod
+    def _fmt_link(r) -> str:
+        tags = ""
+        try:
+            if r["tags"]:
+                tags = " " + " ".join("#" + t for t in r["tags"].split(",") if t)
+        except (KeyError, IndexError):
+            pass
+        return (f"#{r['id']} {r['title'] + ' - ' if r['title'] else ''}"
+                f"{r['url']}{tags}")
 
     def _links(self, user_id: int) -> Reply:
         rows = self.db.list_links(user_id)
         if not rows:
             return Reply("No saved links. /save <url>")
-        lines = [f"#{r['id']} {r['title'] + ' - ' if r['title'] else ''}{r['url']}"
-                 for r in rows]
-        return Reply("\n".join(lines))
+        return Reply("\n".join(self._fmt_link(r) for r in rows))
 
     def _delete_link(self, user_id: int, arg: str) -> Reply:
         try:
@@ -431,22 +474,75 @@ class Bot:
                      else "Not found.")
 
     # --- reminders -------------------------------------------------------
+    @staticmethod
+    def parse_when(arg: str, now: int) -> tuple[int, str] | None:
+        """Parse natural reminder time -> (due_epoch, text) or None.
+
+        Forms: "<minutes> <text>", "in 2h/30m/1d/2 hours <text>",
+        "tomorrow 9am <text>", "today 6:30pm <text>",
+        "monday 9am <text>" (next such weekday). Clock times are IST."""
+        arg = arg.strip()
+        m = re.match(r"^(\d+)\s+(.+)$", arg, re.S)
+        if m:  # legacy minutes form
+            minutes = int(m.group(1))
+            if 1 <= minutes <= 10080:
+                return now + minutes * 60, m.group(2).strip()
+            return None
+        m = re.match(r"^in\s+(\d+)\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)\s+(.+)$",
+                     arg, re.I | re.S)
+        if m:
+            n, unit = int(m.group(1)), m.group(2).lower()
+            mult = 60 if unit.startswith("m") else 3600 if unit.startswith("h") else 86400
+            delta = n * mult
+            if 60 <= delta <= 10080 * 60:
+                return now + delta, m.group(3).strip()
+            return None
+        m = re.match(
+            r"^(today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
+            r"\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s+(.+)$", arg, re.I | re.S)
+        if m:
+            day_word = m.group(1).lower()
+            hour = int(m.group(2)); minute = int(m.group(3) or 0)
+            ampm = (m.group(4) or "").lower()
+            if ampm == "pm" and hour < 12:
+                hour += 12
+            elif ampm == "am" and hour == 12:
+                hour = 0
+            if hour > 23 or minute > 59:
+                return None
+            local = datetime.fromtimestamp(now, tz=IST)
+            target = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if day_word == "tomorrow":
+                target += timedelta(days=1)
+            elif day_word != "today":
+                weekdays = ["monday", "tuesday", "wednesday", "thursday",
+                            "friday", "saturday", "sunday"]
+                ahead = (weekdays.index(day_word) - local.weekday()) % 7
+                if ahead == 0:
+                    ahead = 7
+                target += timedelta(days=ahead)
+            due = int(target.timestamp())
+            if due <= now or due - now > 10080 * 60:
+                return None
+            return due, m.group(5).strip()
+        return None
+
     def _remind(self, user_id: int, chat_id: int, arg: str, now: int) -> Reply:
-        bits = arg.split(maxsplit=1)
-        if len(bits) < 2:
-            return Reply("Usage: /remind <minutes> <text>")
-        try:
-            minutes = int(bits[0])
-        except ValueError:
-            return Reply("Minutes must be a number. /remind 30 Call home")
-        if not 1 <= minutes <= 10080:
-            return Reply("Minutes must be 1-10080 (7 days).")
+        parsed = self.parse_when(arg, now)
+        if parsed is None:
+            return Reply(
+                "Usage: /remind <minutes> <text>\n"
+                "or /remind in 2h <text>\n"
+                "or /remind tomorrow 9am <text>  (IST)")
+        due, text = parsed
         if (not self.db.is_premium(user_id, now)
                 and self.db.count_pending_reminders(user_id)
                 >= self.config.free_reminder_limit):
             return Reply("Free reminder limit reached. /premium for unlimited.")
-        rid = self.db.add_reminder(user_id, chat_id, bits[1], now + minutes * 60)
-        return Reply(f"Reminder #{rid} in {minutes} min: {bits[1]}")
+        rid = self.db.add_reminder(user_id, chat_id, text, due, now=now)
+        when_ist = datetime.fromtimestamp(due, tz=IST).strftime("%d %b %I:%M %p IST")
+        mins = max(1, (due - now) // 60)
+        return Reply(f"Reminder #{rid} in {mins} min ({when_ist}): {text}")
 
     def _resurface(self, user_id: int, chat_id: int, arg: str, now: int) -> Reply:
         """Schedule a reminder that brings a saved link back (title + URL)."""
@@ -469,7 +565,7 @@ class Bot:
             return Reply("Free reminder limit reached. /premium for unlimited.")
         label = f"{link['title']} - " if link["title"] else ""
         text = f"Resurfacing link #{link_id}: {label}{link['url']}"
-        rid = self.db.add_reminder(user_id, chat_id, text, now + minutes * 60)
+        rid = self.db.add_reminder(user_id, chat_id, text, now + minutes * 60, now=now)
         return Reply(f"Reminder #{rid} in {minutes} min will bring back "
                      f"link #{link_id}: {label}{link['url']}")
 
@@ -495,6 +591,131 @@ class Bot:
                             {"text": "⏰ Snooze 1h",
                              "callback_data": f"snooze:{r['id']}:60"}]]})
         return out
+
+
+    # --- big-improvement features ---------------------------------------
+    def _start(self, user_id: int, is_new: bool) -> Reply:
+        if is_new:
+            return Reply(
+                "Welcome to Manas Link AI! 👋\n"
+                "Save links, bring them back when you need them, ask AI.\n"
+                "Quick start — tap each step:",
+                buttons=ONBOARD_BUTTONS)
+        return Reply(
+            "Welcome back! Save links, bring them back with reminders, ask AI.\n"
+            "Free plan included. Tap a button or just send a link to save it.",
+            buttons=MENU_BUTTONS)
+
+    def _onboard(self, user_id: int, data: str) -> Reply:
+        step = data.split(":", 1)[1] if ":" in data else ""
+        texts = {
+            "1": ("1️⃣ Save a link: just paste any URL here, or\n"
+                  "/save https://example.com My title #work\n"
+                  "Tags (#work) help you find it later with /tag work."),
+            "2": ("2️⃣ Bring it back: /resurface <id> 1440 returns a saved "
+                  "link tomorrow. Reminders speak human too:\n"
+                  "/remind tomorrow 9am Call home\n/remind in 2h Drink water"),
+            "3": ("3️⃣ Ask AI: /ai <question>, or /summarize <id> for an AI "
+                  "summary of a saved link. Free plan included; "
+                  "Premium (100 Stars/30 days) removes limits: /premium"),
+        }
+        if step == "done":
+            self.db.set_onboarded(user_id)
+            return Reply("You're set! 🎉 Send a link to save your first one.",
+                         buttons=MENU_BUTTONS)
+        if step in texts:
+            return Reply(texts[step], buttons=ONBOARD_BUTTONS)
+        return Reply("Tap a step:", buttons=ONBOARD_BUTTONS)
+
+    def _tag(self, user_id: int, arg: str) -> Reply:
+        name = arg.strip().lstrip("#").lower()
+        if not name:
+            return Reply("Usage: /tag <name>  (see /tags)")
+        rows = self.db.links_by_tag(user_id, name)
+        if not rows:
+            return Reply(f"No links tagged #{name}. Save one: "
+                         f"/save <url> Title #{name}")
+        return Reply(f"#{name} ({len(rows)}):\n" +
+                     "\n".join(self._fmt_link(r) for r in rows))
+
+    def _tags(self, user_id: int) -> Reply:
+        counts = self.db.tag_counts(user_id)
+        if not counts:
+            return Reply("No tags yet. Add one when saving: "
+                         "/save <url> Title #work")
+        return Reply("Your tags:\n" + "\n".join(
+            f"#{t} — {c} link(s)" for t, c in counts))
+
+    def _random(self, user_id: int) -> Reply:
+        row = self.db.random_link(user_id)
+        if row is None:
+            return Reply("No saved links yet. Send a link to save it.")
+        return Reply(f"🎲 From your saved links:\n{self._fmt_link(row)}\n"
+                     f"/summarize {row['id']} for an AI summary, "
+                     f"/resurface {row['id']} 1440 to bring it back tomorrow.",
+                     buttons=MENU_BUTTONS)
+
+    def _digest(self, user_id: int, now: int) -> Reply:
+        since = now - 7 * 86400
+        day = datetime.fromtimestamp(since, tz=timezone.utc).strftime("%Y-%m-%d")
+        tags = self.db.tag_counts(user_id)[:3]
+        lines = [
+            "🗞 Your week:",
+            f"🔗 Links: {self.db.links_since(user_id, since)} saved this week "
+            f"({self.db.count_links(user_id)} total)",
+            f"⏰ Reminders: {self.db.reminders_created_since(user_id, since)} set, "
+            f"{self.db.count_pending_reminders(user_id)} pending, "
+            f"{self.db.reminders_due_between(user_id, now, now + 7 * 86400)} due next 7 days",
+            f"🤖 AI: {self.db.ai_count_since(user_id, day)} use(s) this week",
+        ]
+        if tags:
+            lines.append("🏷 Top tags: " + ", ".join(f"#{t} ({c})" for t, c in tags))
+        recent = [r for r in self.db.list_links(user_id, limit=20)
+                  if r["created_at"] >= since][:5]
+        if recent:
+            lines.append("Recent:")
+            lines += [self._fmt_link(r) for r in recent]
+        else:
+            lines.append("Nothing saved this week. Send a link to start.")
+        return Reply("\n".join(lines), buttons=MENU_BUTTONS)
+
+    def _summarize(self, user_id: int, arg: str, now: int) -> Reply:
+        try:
+            link_id = int(arg.split()[0])
+        except (ValueError, IndexError):
+            return Reply("Usage: /summarize <link_id>  (see /links)")
+        link = self.db.get_link(user_id, link_id)
+        if link is None:
+            return Reply(f"Link #{link_id} not found. See /links.")
+        if self.ai is None or not getattr(self.ai, "enabled", False):
+            return Reply("AI is not enabled on this bot yet.")
+        day = self._day(now)
+        if (not self.db.is_premium(user_id, now)
+                and self.db.ai_count_today(user_id, day)
+                >= self.config.free_ai_per_day):
+            return Reply("Free AI limit reached for today. /premium for unlimited.")
+        fetch = self.fetcher
+        if fetch is None:
+            from .fetch import fetch_page_text
+            fetch = fetch_page_text
+        try:
+            title, text = fetch(link["url"])
+        except Exception:
+            return Reply("Could not read that page (blocked, not text, or "
+                         "unreachable). The link is still saved: " + link["url"])
+        if not text:
+            return Reply("That page had no readable text to summarize.")
+        prompt = ("Summarize this web page in 5 short bullet points, plain "
+                  f"language. Title: {title or link['title'] or link['url']}\n\n"
+                  + text[:6000])
+        try:
+            answer = self.ai.ask(prompt)
+        except Exception as exc:
+            return Reply(f"AI unavailable right now ({type(exc).__name__}). Try later.")
+        self.db.bump_ai(user_id, day)  # counts as one AI use
+        head = title or link["title"] or link["url"]
+        return Reply(f"📝 Summary of #{link_id} {head}\n{link['url']}\n\n"
+                     + answer[:3500])
 
     # --- AI --------------------------------------------------------------
     def _ai(self, user_id: int, prompt: str, now: int) -> Reply:

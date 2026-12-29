@@ -1,98 +1,103 @@
-# Manas Link AI — Telegram link saver, reminders & AI chat
+# Telegram Money Bot (prototype)
 
-A free Telegram bot that saves your links, reminds you later, and answers
-questions with AI — all inside Telegram, no extra app.
+Free + premium Telegram bot, Python **standard library only** (no pip installs).
+SQLite users/links/reminders, free limits, Telegram Stars premium (100 Stars/30 days, one-time, no auto-renew), optional AI gateway.
 
-**Try the live bot: [@manas_link_ai_bot](https://t.me/manas_link_ai_bot)**
+## Commands
 
-Built with Python **standard library only** (no pip installs) and SQLite.
-Long polling, so it runs anywhere — a small VPS is plenty. No domain,
-no open ports, no webhook needed.
-
-## Features
-
-| Command | What it does |
+| Command | What |
 |---|---|
 | `/start` `/help` | Welcome / command list |
-| `/save <url> [title]` | Save a link (sending a bare URL also works) |
-| `/links` | List your saved links |
-| `/delete_link <id>` | Remove a saved link |
-| `/remind <minutes> <text>` | Set a reminder |
-| `/resurface <link_id> <minutes>` (alias `/bringback`) | Bring a saved link back later — the reminder contains its title + URL |
-| `/search <word>` / `/today` / `/export` | Search links / today's links+reminders / export links as text |
-| Inline menu | `/start` buttons (Save, My links, Reminders, AI, Today, Premium); reminder Snooze 10m/1h buttons |
-| `/reminders` | List pending reminders |
-| `/ai <question>` | Ask AI (optional gateway, see below) |
-| `/status` | Your plan and usage vs free limits |
-| `/pricing` `/premium` | Free vs premium / buy Premium with Telegram Stars |
-| `/paysupport <reason>` | Payment support / refund request |
-| `/feedback <text>` | Send feedback to the maker |
-| `/stats` | Bot stats (admin only) |
-| `/terms` `/privacy` | Terms of use / privacy note |
+| `/status` | Plan + usage vs free limits |
+| `/pricing` | Free vs premium |
+| `/premium` | Upgrade — real Telegram Stars invoice (100 Stars/30 days) |
+| `/paysupport <text>` | Payment help / refund request |
+| `/save <url> [title] [#tag]` | Save a link with tags (bare URL + #tag also works) |
+| `/tag <name>`, `/tags` | Links by tag / all your tags with counts |
+| `/summarize <link_id>` | AI summary of a saved link (safe fetch: SSRF guard, timeout, size cap; counts as one AI use) |
+| `/random` | Resurface a random saved link |
+| `/digest` | Weekly summary: links, reminders, AI use, top tags |
+| Onboarding | New users get 3-step button quick-start on `/start` |
+| `/links`, `/delete_link <id>` | List / remove saved links |
+| `/search <word>` | Search saved links (title + URL) |
+| `/today` | Today's saved links + reminders due |
+| `/export` | Export all saved links as text |
+| Inline menu | `/start` buttons: Save / My links / Reminders / AI / Today / Premium; delivered reminders have Snooze 10m / 1h buttons |
+| `/remind <minutes> <text>`, `/reminders` | Reminders; natural forms too: `/remind in 2h <text>`, `/remind tomorrow 9am <text>`, `/remind monday 9am <text>` (IST) |
+| `/resurface <link_id> <minutes>` (alias `/bringback`) | Bring a saved link back later — reminder contains its title + URL; saving a link shows the tip, `/links` shows ids |
+| `/ai <question>` | AI via optional gateway |
+| `/feedback <text>` | Send feedback to the maker (stored + forwarded to admin) |
+| `/terms` / `/privacy` | Short honest terms / privacy note |
+| `/grant <user_id> [days]` | Admin only: manual premium (testing/support) |
+| `/stats` | Admin only: users, links, reminders, AI calls, repeat users |
+| `/refund <user_id> [charge_id]` | Admin only: refund a recorded Stars charge |
 
-## Free limits
+Free limits (config): 20 links, 5 pending reminders, 5 AI/day.
+Premium: unlimited. Placeholder price: **100 Telegram Stars/month**.
 
-- 20 saved links
-- 5 pending reminders
-- 5 AI questions per day
+## 1. Create the bot (BotFather)
 
-Premium is **live**: **100 Telegram Stars / 30 days**, one-time payment,
-**no auto-renew** (paying again extends +30 days). `/premium` sends a real
-Stars invoice (`currency: XTR`, empty `provider_token`); Premium is granted
-only on `successful_payment`, idempotent by charge id, with pre-checkout
-payload/amount/currency validation. `/paysupport` + `/terms` cover
-support/refunds. Self-hosters control it with `ENABLE_STARS_INVOICE`
-(`1` = real invoices, `0` = no invoice sent). See
-[PAYMENTS.md](PAYMENTS.md) for how Stars earnings, balance and
-Fragment/TON withdrawal work.
+1. In Telegram, open **@BotFather** → `/newbot` → name + username ending in `bot`.
+2. BotFather gives a token. **Never paste it in chat or commit it.**
+   Put it only in the server `.env` (below), `chmod 600`.
+3. Optional: `/setcommands` in BotFather with the table above.
 
-## Self-host your own
-
-### 1. Create your bot with BotFather
-
-1. In Telegram, open **@BotFather** → `/newbot` → pick a name and a
-   username ending in `bot`.
-2. BotFather gives you a token. **Never paste it in chat, commit it to
-   git, or share it.** It goes only in your server's `.env` file.
-3. Optional: use `/setcommands` in BotFather to register the commands
-   from the table above.
-
-### 2. Configure
+## 2. Run locally (test)
 
 ```bash
-git clone https://github.com/jenam977-dot/telegram-money-bot.git
 cd telegram-money-bot
-cp .env.example .env
-nano .env          # set TELEGRAM_BOT_TOKEN to your BotFather token
-chmod 600 .env
+python3 -m unittest discover -s tests -v     # mock tests, no token needed
+TELEGRAM_BOT_TOKEN=<from BotFather> BOT_ADMIN_IDS=<your telegram id> \
+  python3 -m telegram_money_bot
 ```
 
-Your numeric Telegram ID (for the admin-only `/grant` command) can be
-found by messaging @userinfobot; put it in `BOT_ADMIN_IDS`.
+Your numeric Telegram ID: message @userinfobot. Admin ID enables `/grant`.
 
-### 3. Run
+## 3. Deploy on a small VM
+
+Stdlib-only + SQLite, so it fits easily (tens of MB RAM). Long polling —
+no domain, no open ports, no webhook needed.
 
 ```bash
-python3 -m unittest discover -s tests -v   # 19 tests, no token needed
-python3 -m telegram_money_bot
+# copy code (from your machine)
+scp -r telegram-money-bot ubuntu@<vm2-ip>:/tmp/
+ssh ubuntu@<vm2-ip>
+sudo mkdir -p /opt/telegram-money-bot
+sudo cp -r /tmp/telegram-money-bot/* /opt/telegram-money-bot/
+sudo cp /opt/telegram-money-bot/.env.example /opt/telegram-money-bot/.env
+sudo nano /opt/telegram-money-bot/.env     # set TELEGRAM_BOT_TOKEN, BOT_ADMIN_IDS
+sudo chmod 600 /opt/telegram-money-bot/.env
+sudo cp /opt/telegram-money-bot/deploy/telegram-money-bot.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now telegram-money-bot
+sudo systemctl status telegram-money-bot
+journalctl -u telegram-money-bot -f        # logs (token is never logged)
 ```
 
-For a server, a systemd unit is included in
-`deploy/telegram-money-bot.service` — adjust the paths, copy it to
-`/etc/systemd/system/`, then `systemctl enable --now telegram-money-bot`.
+Adjust the SSH user/IP to your VM.
+it holds users, links and premium flags.
 
-### 4. Optional AI gateway
+## 4. Optional AI gateway
 
-`/ai` talks to any OpenAI-compatible endpoint. Set in `.env`:
+Set in `.env` (OpenAI-compatible endpoint, e.g. your FreeLLMAPI gateway):
 
 ```
-AI_GATEWAY_URL=https://your-gateway.example/v1
-AI_GATEWAY_KEY=<your gateway key>
+AI_GATEWAY_URL=https://llm.example.com/v1
+AI_GATEWAY_KEY=<gateway key>
 AI_MODEL=auto
 ```
 
-Leave `AI_GATEWAY_URL` empty and `/ai` simply replies that AI is not
-enabled — link saving and reminders work without it.
+Leave `AI_GATEWAY_URL` empty and `/ai` replies "not enabled".
+
+## 5. Turning on real premium (Telegram Stars)
+
+Live with `ENABLE_STARS_INVOICE=1`: `/premium` sends a real Stars invoice (`currency: XTR`, empty `provider_token`, one price item). Pre-checkout payload/amount/currency are validated (10s deadline); Premium is granted only on `successful_payment`, idempotent by charge id, +30 days stacking. No auto-renew (no `subscription_period`). `/paysupport` + `/terms` cover support/refunds; admin `/refund <user_id>` calls `refundStarPayment`. See PAYMENTS.md for balance/withdrawal (Fragment/TON) and maths.
+
+## Money path (honest)
+
+Bot alone earns nothing. Sequence: one useful free feature → share where
+users already are → first 100 users → premium for the limit people hit.
+No spam, no fake users, no bought engagement — Telegram bans bots for that.
 
 ## Layout
 
@@ -104,13 +109,6 @@ telegram_money_bot/
   ai_gateway.py   optional OpenAI-compatible client
   telegram_api.py minimal Bot API client
   __main__.py     long-polling runner + reminder delivery
-tests/test_bot.py mock tests (no token needed)
+tests/test_bot.py mock tests (FakeAI, in-memory DB)
 deploy/           systemd unit
 ```
-
-Back up `bot.db` regularly — it holds users, links and reminders.
-Never commit `.env` or `bot.db` (both are in `.gitignore`).
-
-## License
-
-MIT

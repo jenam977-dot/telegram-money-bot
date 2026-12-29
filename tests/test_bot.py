@@ -69,7 +69,7 @@ class TestCommands(unittest.TestCase):
         self.assertEqual(due[0]["buttons"][0][0]["callback_data"], "snooze:1:10")
         self.assertEqual(self.bot.due_reminders(NOW + 31 * 60), [])  # sent once
         self.assertIn("Usage", self.say("/remind 5").text)
-        self.assertIn("1-10080", self.say("/remind 0 hi", user=2).text)
+        self.assertIn("Usage", self.say("/remind 0 hi", user=2).text)
 
     def test_ai_limit_and_disabled(self):
         self.assertEqual(self.say("/ai hello").text, "answer: hello")
@@ -232,8 +232,11 @@ class TestCommands(unittest.TestCase):
         self.assertIn("not found", self.say("/resurface 1 30", user=2).text)
 
     def test_menu_search_today_export_snooze(self):
-        start = self.say("/start")
+        start = self.say("/start")  # new user -> onboarding buttons
         flat = [b["callback_data"] for row in start.buttons for b in row]
+        self.assertIn("onboard:1", flat)
+        start2 = self.say("/start")  # returning user -> menu
+        flat = [b["callback_data"] for row in start2.buttons for b in row]
         self.assertIn("menu:links", flat); self.assertIn("menu:premium", flat)
         self.say("/save https://example.com/python Python Guide")
         self.say("/save https://example.org Other")
@@ -264,6 +267,105 @@ class TestCommands(unittest.TestCase):
         self.say("/save https://mine.example.com", user=1)
         self.assertIn("No saved links", self.say("/links", user=2).text)
         self.assertEqual(self.bot.db.user_count(), 2)
+
+    def test_tags_random_digest(self):
+        self.bot.config.free_link_limit = 10
+        r = self.say("/save https://example.com/python Python Guide #Work #learn")
+        self.assertIn("Tags: #work #learn", r.text)
+        self.say("/save https://example.org Other #work")
+        self.say("https://bare.example.net #learn")  # bare URL with tag
+        self.assertIn("#work (2)", self.say("/tag work").text)
+        self.assertIn("Python Guide", self.say("/tag #learn").text)
+        self.assertIn("No links tagged #nope", self.say("/tag nope").text)
+        self.assertIn("Usage", self.say("/tag").text)
+        tags = self.say("/tags").text
+        self.assertIn("#work — 2", tags); self.assertIn("#learn — 2", tags)
+        self.assertIn("No tags yet", self.say("/tags", user=2).text)
+        self.assertNotIn("Python", self.say("/tag work", user=2).text)  # isolation
+        self.assertIn("#work", self.say("/links").text)
+        rnd = self.say("/random").text
+        self.assertIn("From your saved links", rnd)
+        self.assertIn("No saved links yet", self.say("/random", user=2).text)
+        self.say("/ai hello")
+        dig = self.say("/digest").text
+        self.assertIn("Your week", dig)
+        self.assertIn("3 saved this week (3 total)", dig)
+        self.assertIn("AI: 1 use(s)", dig)
+        self.assertIn("#work (2)", dig)
+        for cmd in ("/tag", "/summarize", "/random", "/digest"):
+            self.assertIn(cmd, self.say("/help").text)
+
+    def test_natural_reminders_ist(self):
+        from datetime import datetime, timedelta, timezone
+        ist = timezone(timedelta(hours=5, minutes=30))
+        # NOW = 2027-01-15 08:00 UTC = 13:30 IST (Friday)
+        self.assertEqual(datetime.fromtimestamp(NOW, tz=ist).strftime("%H:%M"), "13:30")
+        bot = make_bot(); bot.config.free_reminder_limit = 10
+        say = lambda t: bot.handle(1, 1, t, now=NOW).text
+        self.assertIn("in 120 min", say("/remind in 2h Drink water"))
+        self.assertIn("in 30 min", say("/remind in 30m Stretch"))
+        r = say("/remind tomorrow 9am Call home")
+        # tomorrow 09:00 IST is 19.5h after 13:30 IST today
+        self.assertIn("in 1170 min", r); self.assertIn("09:00 AM IST", r)
+        self.assertIn("Call home", r)
+        r = say("/remind today 6:30pm Gym")
+        self.assertIn("in 300 min", r)
+        self.assertIn("Usage", say("/remind today 9am Past already"))
+        self.assertIn("Usage", say("/remind whenever Stuff"))
+        self.assertIn("in 45 min", say("/remind 45 Legacy form"))
+        rows = bot.db.list_reminders(1)
+        self.assertEqual(len(rows), 5)
+        due = bot.due_reminders(NOW + 2 * 3600)
+        self.assertTrue(any("Drink water" in d["text"] for d in due))
+
+    def test_summarize_with_fake_fetcher_and_ssrf_guard(self):
+        bot = make_bot()
+        bot.fetcher = lambda url: ("Page Title", "Some readable page text here.")
+        say = lambda t, user=1: bot.handle(user, user, t, now=NOW).text
+        say("/save https://example.com/article")
+        r = say("/summarize 1")
+        self.assertIn("Summary of #1 Page Title", r)
+        self.assertIn("answer:", r)  # FakeAI echo of prompt
+        self.assertIn("AI today: 1/2", say("/status"))  # counts as AI use
+        self.assertIn("not found", say("/summarize 1", user=2))  # isolation
+        self.assertIn("Usage", say("/summarize"))
+        say("/summarize 1")  # 2nd use hits free limit of 2
+        self.assertIn("limit reached", say("/summarize 1"))
+        # fetch failure is graceful, does not count
+        bot2 = make_bot()
+        def boom(url):
+            raise ValueError("blocked")
+        bot2.fetcher = boom
+        bot2.handle(1, 1, "/save https://example.com/x", now=NOW)
+        self.assertIn("Could not read", bot2.handle(1, 1, "/summarize 1", now=NOW).text)
+        self.assertIn("AI today: 0/2", bot2.handle(1, 1, "/status", now=NOW).text)
+        # SSRF guard rejects private/loopback literal hosts without network
+        from telegram_money_bot.fetch import validate_public_url
+        self.assertFalse(validate_public_url("http://127.0.0.1/admin"))
+        self.assertFalse(validate_public_url("http://10.0.0.5/"))
+        self.assertFalse(validate_public_url("http://192.168.1.1/"))
+        self.assertFalse(validate_public_url("http://[::1]/"))
+        self.assertFalse(validate_public_url("file:///etc/passwd"))
+        self.assertFalse(validate_public_url("http://localhost:8767/"))
+
+    def test_onboarding_new_user(self):
+        start = self.say("/start", user=42)
+        self.assertIn("Quick start", start.text)
+        flat = [b["callback_data"] for row in start.buttons for b in row]
+        self.assertEqual(flat, ["onboard:1", "onboard:2", "onboard:3", "onboard:done"])
+        s1 = self.bot.handle_callback(42, 42, "onboard:1", now=NOW)
+        self.assertIn("Save a link", s1.text)
+        s2 = self.bot.handle_callback(42, 42, "onboard:2", now=NOW)
+        self.assertIn("tomorrow 9am", s2.text)
+        s3 = self.bot.handle_callback(42, 42, "onboard:3", now=NOW)
+        self.assertIn("/summarize", s3.text)
+        done = self.bot.handle_callback(42, 42, "onboard:done", now=NOW)
+        self.assertIn("You're set", done.text)
+        flat = [b["callback_data"] for row in done.buttons for b in row]
+        self.assertIn("menu:links", flat); self.assertIn("menu:random", flat)
+        self.assertEqual(self.bot.db.get_user(42)["onboarded"], 1)
+        again = self.say("/start", user=42)  # returning: menu, not onboarding
+        self.assertIn("Welcome back", again.text)
 
 
 if __name__ == "__main__":
