@@ -19,6 +19,9 @@ HELP = """Commands:
  /premium - upgrade (Telegram Stars)
  /save <url> [title] - save a link
  /links - list saved links
+ /search <word> - search saved links
+ /today - today's links + reminders
+ /export - export all links as text
  /delete_link <id> - remove a saved link
  /remind <minutes> <text> - set a reminder
  /resurface <link_id> <minutes> - bring a saved link back later (alias /bringback)
@@ -62,9 +65,20 @@ PRIVACY = """Privacy (short, honest):
 - For anything else, contact the maker: /feedback <text>"""
 
 
+MENU_BUTTONS = [
+    [{"text": "🔗 Save link", "callback_data": "menu:save"},
+     {"text": "📚 My links", "callback_data": "menu:links"}],
+    [{"text": "⏰ Reminders", "callback_data": "menu:reminders"},
+     {"text": "🤖 Ask AI", "callback_data": "menu:ai"}],
+    [{"text": "📅 Today", "callback_data": "menu:today"},
+     {"text": "⭐ Premium", "callback_data": "menu:premium"}],
+]
+
+
 @dataclass
 class Reply:
     text: str
+    buttons: list | None = None  # inline keyboard rows
     invoice: dict | None = None  # Telegram Stars invoice payload (stub by default)
     forwards: list = field(default_factory=list)  # [(chat_id, text)] e.g. feedback to admin
     refund: dict | None = None  # {user_id, charge_id} admin Stars refund to execute
@@ -96,9 +110,13 @@ class Bot:
 
         handlers = {
             "/start": lambda: Reply(
-                "Welcome! Save links, set reminders, ask AI.\n"
-                "Free plan included. /help for commands, /pricing for premium."),
-            "/help": lambda: Reply(HELP),
+                "Welcome! Save links, bring them back with reminders, ask AI.\n"
+                "Free plan included. Tap a button or just send a link to save it.",
+                buttons=MENU_BUTTONS),
+            "/help": lambda: Reply(HELP, buttons=MENU_BUTTONS),
+            "/search": lambda: self._search(user_id, arg),
+            "/today": lambda: self._today(user_id, now),
+            "/export": lambda: self._export(user_id),
             "/status": lambda: self._status(user_id, now),
             "/pricing": lambda: self._pricing(),
             "/premium": lambda: self._premium(user_id, now),
@@ -301,6 +319,83 @@ class Bot:
         return Reply(f"Premium activated until {date} UTC. Thank you!",
                      forwards=forwards)
 
+    # --- callbacks / new features ---------------------------------------
+    def handle_callback(self, user_id: int, chat_id: int, data: str,
+                        username: str = "", now: int | None = None) -> Reply:
+        now = int(time.time()) if now is None else now
+        self.db.upsert_user(user_id, username, touch=True, now=now)
+        if data.startswith("snooze:"):
+            return self._snooze(user_id, chat_id, data, now)
+        actions = {
+            "menu:save": lambda: Reply(
+                "Send me a link (just paste the URL) or:\n"
+                "/save https://example.com [title]\n"
+                "Then /resurface <id> 1440 brings it back tomorrow.",
+                buttons=MENU_BUTTONS),
+            "menu:links": lambda: self._links(user_id),
+            "menu:reminders": lambda: self._reminders(user_id, now),
+            "menu:ai": lambda: Reply("Ask me anything:\n/ai <your question>",
+                                     buttons=MENU_BUTTONS),
+            "menu:today": lambda: self._today(user_id, now),
+            "menu:premium": lambda: self._premium(user_id, now),
+        }
+        fn = actions.get(data)
+        return fn() if fn else Reply("Unknown button. /help", buttons=MENU_BUTTONS)
+
+    def _snooze(self, user_id: int, chat_id: int, data: str, now: int) -> Reply:
+        try:
+            _, rid_s, mins_s = data.split(":")
+            rid, minutes = int(rid_s), int(mins_s)
+        except ValueError:
+            return Reply("Snooze failed. /reminders")
+        if minutes not in (10, 60):
+            return Reply("Snooze failed. /reminders")
+        row = self.db.get_reminder(user_id, rid)
+        if row is None:
+            return Reply("That reminder is gone. /reminders")
+        if (not self.db.is_premium(user_id, now)
+                and self.db.count_pending_reminders(user_id)
+                >= self.config.free_reminder_limit):
+            return Reply("Free reminder limit reached. /premium for unlimited.")
+        new_id = self.db.add_reminder(user_id, chat_id, row["text"],
+                                      now + minutes * 60)
+        return Reply(f"Snoozed ⏰ Reminder #{new_id} in {minutes} min: {row['text']}")
+
+    def _search(self, user_id: int, arg: str) -> Reply:
+        if not arg:
+            return Reply("Usage: /search <word>  (searches titles + URLs)")
+        rows = self.db.search_links(user_id, arg)
+        if not rows:
+            return Reply(f"No saved links match '{arg}'. /links")
+        return Reply("\n".join(
+            f"#{r['id']} {r['title'] + ' - ' if r['title'] else ''}{r['url']}"
+            for r in rows))
+
+    def _today(self, user_id: int, now: int) -> Reply:
+        day_start = now - (now % 86400)  # UTC day
+        links = [r for r in self.db.list_links(user_id, limit=500)
+                 if r["created_at"] >= day_start]
+        rems = [r for r in self.db.list_reminders(user_id)
+                if r["due_at"] < day_start + 86400]
+        lines = [f"📅 Today (UTC): {len(links)} link(s) saved, "
+                 f"{len(rems)} reminder(s) due."]
+        lines += [f"🔗 #{r['id']} {r['title'] + ' - ' if r['title'] else ''}{r['url']}"
+                  for r in links[:10]]
+        lines += [f"⏰ in {max(0, (r['due_at'] - now) // 60)} min: {r['text']}"
+                  for r in rems[:10]]
+        if not links and not rems:
+            lines.append("Nothing yet. Send a link to save it, or /remind 30 <text>.")
+        return Reply("\n".join(lines), buttons=MENU_BUTTONS)
+
+    def _export(self, user_id: int) -> Reply:
+        rows = list(reversed(self.db.list_links(user_id, limit=500)))
+        if not rows:
+            return Reply("No saved links to export. /save <url>")
+        lines = [f"My saved links ({len(rows)}):"]
+        lines += [f"{r['title'] + ' - ' if r['title'] else ''}{r['url']}"
+                  for r in rows]
+        return Reply("\n".join(lines))
+
     # --- links ---------------------------------------------------------
     def _save(self, user_id: int, text: str, now: int | None = None) -> Reply:
         rest = text.split(maxsplit=1)[1] if " " in text else ""
@@ -313,7 +408,7 @@ class Bot:
         if (not self.db.is_premium(user_id, now)
                 and self.db.count_links(user_id) >= self.config.free_link_limit):
             return Reply("Free link limit reached. /premium for unlimited.")
-        link_id = self.db.add_link(user_id, url, title)
+        link_id = self.db.add_link(user_id, url, title, now=now)
         return Reply(
             f"Saved #{link_id}: {url}\n"
             f"Tip: /resurface {link_id} 1440 brings it back in a day "
@@ -392,7 +487,13 @@ class Bot:
         out = []
         for r in self.db.due_reminders(now):
             self.db.mark_reminder_sent(r["id"])
-            out.append({"chat_id": r["chat_id"], "text": f"Reminder: {r['text']}"})
+            out.append({"chat_id": r["chat_id"], "id": r["id"],
+                        "text": f"Reminder: {r['text']}",
+                        "buttons": [[
+                            {"text": "⏰ Snooze 10m",
+                             "callback_data": f"snooze:{r['id']}:10"},
+                            {"text": "⏰ Snooze 1h",
+                             "callback_data": f"snooze:{r['id']}:60"}]]})
         return out
 
     # --- AI --------------------------------------------------------------

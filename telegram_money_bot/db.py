@@ -220,10 +220,11 @@ class DB:
         return self.conn.execute("SELECT COUNT(*) c FROM users").fetchone()["c"]
 
     # --- links -----------------------------------------------------------
-    def add_link(self, user_id: int, url: str, title: str = "") -> int:
+    def add_link(self, user_id: int, url: str, title: str = "",
+                 now: int | None = None) -> int:
         cur = self.conn.execute(
             "INSERT INTO links(user_id, url, title, created_at) VALUES(?,?,?,?)",
-            (user_id, url, title, int(time.time())),
+            (user_id, url, title, int(time.time()) if now is None else now),
         )
         self.conn.commit()
         return int(cur.lastrowid)
@@ -239,6 +240,14 @@ class DB:
             "SELECT * FROM links WHERE user_id=? ORDER BY id DESC LIMIT ?",
             (user_id, limit),
         ).fetchall()
+
+    def search_links(self, user_id: int, word: str, limit: int = 20):
+        esc = word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return self.conn.execute(
+            "SELECT * FROM links WHERE user_id=? AND "
+            "(title LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\') "
+            "ORDER BY id DESC LIMIT ?",
+            (user_id, f"%{esc}%", f"%{esc}%", limit)).fetchall()
 
     def count_links(self, user_id: int) -> int:
         return self.conn.execute(
@@ -260,6 +269,11 @@ class DB:
         )
         self.conn.commit()
         return int(cur.lastrowid)
+
+    def get_reminder(self, user_id: int, reminder_id: int):
+        return self.conn.execute(
+            "SELECT * FROM reminders WHERE id=? AND user_id=?",
+            (reminder_id, user_id)).fetchone()
 
     def list_reminders(self, user_id: int) -> list[sqlite3.Row]:
         return self.conn.execute(

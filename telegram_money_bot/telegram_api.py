@@ -30,8 +30,16 @@ class TelegramAPI:
         result = self.call("getUpdates", payload)
         return result.get("result", []) if result.get("ok") else []
 
-    def send_message(self, chat_id: int, text: str) -> dict:
-        return self.call("sendMessage", {"chat_id": chat_id, "text": text[:4000]})
+    def send_message(self, chat_id: int, text: str,
+                     buttons: list | None = None) -> dict:
+        payload = {"chat_id": chat_id, "text": text[:4000]}
+        if buttons:
+            payload["reply_markup"] = {"inline_keyboard": buttons}
+        return self.call("sendMessage", payload)
+
+    def answer_callback_query(self, query_id: str, text: str = "") -> dict:
+        return self.call("answerCallbackQuery",
+                         {"callback_query_id": query_id, "text": text[:200]})
 
     def send_invoice(self, chat_id: int, invoice: dict) -> dict:
         """Telegram Stars invoice. Only called when ENABLE_STARS_INVOICE=1."""

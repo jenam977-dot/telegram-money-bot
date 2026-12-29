@@ -39,6 +39,9 @@ def main() -> None:
             ("resurface", "Bring a saved link back later"),
             ("bringback", "Bring a saved link back later"),
             ("reminders", "Pending reminders"),
+            ("search", "Search saved links"),
+            ("today", "Today: links + reminders"),
+            ("export", "Export links as text"),
             ("ai", "Ask AI"), ("feedback", "Send feedback"),
             ("paysupport", "Payment help / refund request"),
             ("terms", "Terms of use"), ("privacy", "Privacy note"),
@@ -74,6 +77,22 @@ def main() -> None:
                         q.get("currency", ""), q.get("total_amount", 0))
                     api.answer_pre_checkout(q["id"], ok=ok, error_message=err)
                     continue
+                if "callback_query" in update:
+                    cq = update["callback_query"]
+                    try:
+                        api.answer_callback_query(cq["id"])
+                    except Exception:
+                        pass
+                    reply = bot.handle_callback(
+                        user_id=cq["from"]["id"],
+                        chat_id=cq["message"]["chat"]["id"],
+                        data=cq.get("data", ""),
+                        username=cq["from"].get("username", ""))
+                    api.send_message(cq["message"]["chat"]["id"], reply.text,
+                                     buttons=reply.buttons)
+                    if reply.invoice and config.enable_stars_invoice:
+                        api.send_invoice(cq["message"]["chat"]["id"], reply.invoice)
+                    continue
                 msg = update.get("message") or {}
                 if "successful_payment" in msg:
                     pay = msg["successful_payment"]
@@ -100,7 +119,12 @@ def main() -> None:
                     text=msg["text"],
                     username=msg["from"].get("username", ""),
                 )
-                api.send_message(msg["chat"]["id"], reply.text)
+                # chunk long replies (e.g. /export)
+                chunks = [reply.text[i:i+4000]
+                          for i in range(0, len(reply.text), 4000)] or [""]
+                for i, chunk in enumerate(chunks):
+                    api.send_message(msg["chat"]["id"], chunk,
+                                     buttons=reply.buttons if i == 0 else None)
                 for fwd_chat, fwd_text in reply.forwards:
                     try:
                         api.send_message(fwd_chat, fwd_text)
@@ -131,7 +155,8 @@ def main() -> None:
                                          "Invoice could not be created. "
                                          "Try /premium again or /paysupport.")
             for due in bot.due_reminders():
-                api.send_message(due["chat_id"], due["text"])
+                api.send_message(due["chat_id"], due["text"],
+                                 buttons=due.get("buttons"))
         except KeyboardInterrupt:
             log.info("Stopped.")
             return

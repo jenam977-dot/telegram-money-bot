@@ -64,7 +64,9 @@ class TestCommands(unittest.TestCase):
         self.assertIn("Call home", self.say("/reminders").text)
         self.assertEqual(self.bot.due_reminders(NOW + 29 * 60), [])
         due = self.bot.due_reminders(NOW + 30 * 60)
-        self.assertEqual(due, [{"chat_id": 1, "text": "Reminder: Call home"}])
+        self.assertEqual(due[0]["chat_id"], 1)
+        self.assertEqual(due[0]["text"], "Reminder: Call home")
+        self.assertEqual(due[0]["buttons"][0][0]["callback_data"], "snooze:1:10")
         self.assertEqual(self.bot.due_reminders(NOW + 31 * 60), [])  # sent once
         self.assertIn("Usage", self.say("/remind 5").text)
         self.assertIn("1-10080", self.say("/remind 0 hi", user=2).text)
@@ -228,6 +230,35 @@ class TestCommands(unittest.TestCase):
         self.assertIn("not found", self.say("/resurface 99 30", user=2).text)
         # another user's link cannot be resurfaced
         self.assertIn("not found", self.say("/resurface 1 30", user=2).text)
+
+    def test_menu_search_today_export_snooze(self):
+        start = self.say("/start")
+        flat = [b["callback_data"] for row in start.buttons for b in row]
+        self.assertIn("menu:links", flat); self.assertIn("menu:premium", flat)
+        self.say("/save https://example.com/python Python Guide")
+        self.say("/save https://example.org Other")
+        self.assertIn("Python Guide", self.say("/search python").text)
+        self.assertIn("No saved links match", self.say("/search zzz").text)
+        self.assertIn("Usage", self.say("/search").text)
+        self.assertNotIn("Python", self.say("/search python", user=2).text)
+        today = self.say("/today").text
+        self.assertIn("2 link(s) saved", today)
+        exp = self.say("/export").text
+        self.assertIn("My saved links (2)", exp)
+        self.assertIn("https://example.org", exp)
+        cb = self.bot.handle_callback(1, 1, "menu:links", now=NOW)
+        self.assertIn("example.com", cb.text)
+        self.assertIn("/ai", self.bot.handle_callback(1, 1, "menu:ai", now=NOW).text)
+        prem = self.bot.handle_callback(1, 1, "menu:premium", now=NOW)
+        self.assertIsNotNone(prem.invoice)
+        # snooze delivered reminder
+        self.say("/remind 30 Call home")
+        due = self.bot.due_reminders(NOW + 30 * 60)
+        self.assertEqual(due[0]["buttons"][0][1]["callback_data"], "snooze:1:60")
+        sn = self.bot.handle_callback(1, 1, "snooze:1:10", now=NOW + 30 * 60)
+        self.assertIn("Snoozed", sn.text); self.assertIn("Call home", sn.text)
+        self.assertIn("gone", self.bot.handle_callback(2, 2, "snooze:1:10", now=NOW).text)
+        self.assertIn("/search", self.say("/help").text)
 
     def test_users_isolated(self):
         self.say("/save https://mine.example.com", user=1)

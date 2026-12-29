@@ -19,6 +19,8 @@ no open ports, no webhook needed.
 | `/delete_link <id>` | Remove a saved link |
 | `/remind <minutes> <text>` | Set a reminder |
 | `/resurface <link_id> <minutes>` (alias `/bringback`) | Bring a saved link back later — the reminder contains its title + URL |
+| `/search <word>` / `/today` / `/export` | Search links / today's links+reminders / export links as text |
+| Inline menu | `/start` buttons (Save, My links, Reminders, AI, Today, Premium); reminder Snooze 10m/1h buttons |
 | `/reminders` | List pending reminders |
 | `/ai <question>` | Ask AI (optional gateway, see below) |
 | `/status` | Your plan and usage vs free limits |
