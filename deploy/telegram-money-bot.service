@@ -1,0 +1,20 @@
+[Unit]
+Description=Telegram money bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/telegram-money-bot
+EnvironmentFile=/opt/telegram-money-bot/.env
+ExecStart=/usr/bin/python3 -m telegram_money_bot
+Restart=always
+RestartSec=5
+# Hardening: bot needs only its own directory (SQLite db)
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/telegram-money-bot
+
+[Install]
+WantedBy=multi-user.target
