@@ -46,6 +46,8 @@ def main() -> None:
             ("digest", "Your week summary"),
             ("today", "Today: links + reminders"),
             ("export", "Export links as text"),
+            ("ask", "Answer from YOUR saved links"),
+            ("plan", "Reminder plan from your links"),
             ("ai", "Ask AI"), ("feedback", "Send feedback"),
             ("paysupport", "Payment help / refund request"),
             ("terms", "Terms of use"), ("privacy", "Privacy note"),
@@ -53,17 +55,24 @@ def main() -> None:
         api.set_my_commands([{"command": c, "description": d} for c, d in cmds])
         if config.enable_stars_invoice:
             api.set_my_description(
-                "Save links with tags, AI summaries, reminders and AI chat inside Telegram. "
+                "Manas Link AI — not another chatbot. ChatGPT answers and "
+                "forgets; this remembers YOUR saved links inside Telegram, "
+                "brings them back at the right time, and acts: /ask answers "
+                "from your library with citations, /plan turns a goal into "
+                "timed reminders, plus tags, AI summaries and search. "
                 "Free plan included. Premium: 100 Telegram Stars / 30 days "
                 "(one-time, no auto-renew) via /premium. Terms: /terms. "
                 "Payment help: /paysupport.")
             api.set_my_short_description(
-                "Link saver + reminders + AI. Free; Premium 100 Stars/30 days.")
+                "Remembers your links, acts on them. Free; Premium 100 Stars.")
         else:
             api.set_my_description(
-                "Save links with tags, AI summaries, reminders and AI chat inside Telegram. "
+                "Manas Link AI — not another chatbot. It remembers YOUR "
+                "saved links inside Telegram and acts on them: /ask answers "
+                "from your library, /plan creates timed reminders. "
                 "Free plan included. Feedback: /feedback.")
-            api.set_my_short_description("Link saver + reminders + AI. Free.")
+            api.set_my_short_description(
+                "Remembers your links, acts on them. Free.")
     except Exception as exc:
         log.warning("setMyCommands/description failed: %s", type(exc).__name__)
     offset: int | None = None

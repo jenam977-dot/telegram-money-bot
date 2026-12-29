@@ -1,4 +1,6 @@
-# Telegram Money Bot (prototype)
+# Manas Link AI — not another chatbot
+
+ChatGPT answers and forgets. Manas Link AI **remembers your saved links inside Telegram, brings them back at the right time, and acts**: `/ask` answers from your own library with citations, `/plan` turns a goal into timed reminders built from your links.
 
 Free + premium Telegram bot, Python **standard library only** (no pip installs).
 SQLite users/links/reminders, free limits, Telegram Stars premium (100 Stars/30 days, one-time, no auto-renew), optional AI gateway.
@@ -25,6 +27,8 @@ SQLite users/links/reminders, free limits, Telegram Stars premium (100 Stars/30 
 | Inline menu | `/start` buttons: Save / My links / Reminders / AI / Today / Premium; delivered reminders have Snooze 10m / 1h buttons |
 | `/remind <minutes> <text>`, `/reminders` | Reminders; natural forms too: `/remind in 2h <text>`, `/remind tomorrow 9am <text>`, `/remind monday 9am <text>` (IST) |
 | `/resurface <link_id> <minutes>` (alias `/bringback`) | Bring a saved link back later — reminder contains its title + URL; saving a link shows the tip, `/links` shows ids |
+| `/ask <question>` | **Answer from YOUR saved links** (ranked by title/URL/tags), cites link ids `[#3]`; counts as one AI use |
+| `/plan <goal> [in N days]` | **Reminder plan from your saved links** — 3 timed steps (9am IST) with link references |
 | `/ai <question>` | AI via optional gateway |
 | `/feedback <text>` | Send feedback to the maker (stored + forwarded to admin) |
 | `/terms` / `/privacy` | Short honest terms / privacy note |

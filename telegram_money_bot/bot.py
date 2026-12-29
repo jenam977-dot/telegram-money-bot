@@ -13,8 +13,14 @@ URL_RE = re.compile(r"^https?://[^\s]+$", re.I)
 TAG_RE = re.compile(r"#([A-Za-z0-9_][A-Za-z0-9_-]{0,29})")
 IST = timezone(timedelta(hours=5, minutes=30))
 
-HELP = """Commands:
+HELP = """Not another chatbot. ChatGPT answers and forgets; Manas Link AI
+remembers YOUR saved links inside Telegram, brings them back at the
+right time, and acts — reminders, plans, answers from your own library.
+
+Commands:
  /start - welcome
+ /ask <question> - answer from YOUR saved links (cites link ids)
+ /plan <goal> - reminder plan built from your saved links
  /help - this list
  /status - your plan and usage
  /pricing - free vs premium
@@ -46,7 +52,7 @@ def terms_text(stars: int, days: int, live: bool) -> str:
              f"{days} days." if live else
              "Premium is not charging yet. No payment is taken today.")
     return f"""Terms (short, honest):
-- Free plan: save links, set reminders, ask AI within free limits.
+- Free plan: save links, set reminders, /ask from your library and ask AI within free limits.
 - {price}
 - Premium = unlimited links/reminders and higher AI use for the paid period.
 - By paying you confirm you have read and agree to these terms (/terms).
@@ -66,6 +72,7 @@ PRIVACY = """Privacy (short, honest):
   needed to activate Premium and process refunds. No card details ever
   reach this bot - payment is inside Telegram (Telegram Stars).
 - AI questions are sent to the maker's AI gateway to get an answer.
+  /ask and /plan also send your saved link titles/URLs/tags as context.
   /summarize fetches the saved page's public text and sends it to the
   same gateway for a summary.
 - Nothing is sold. No ads tracking in this bot.
@@ -77,6 +84,8 @@ MENU_BUTTONS = [
     [{"text": "🔗 Save link", "callback_data": "menu:save"},
      {"text": "📚 My links", "callback_data": "menu:links"}],
     [{"text": "⏰ Reminders", "callback_data": "menu:reminders"},
+     {"text": "🧠 Ask my links", "callback_data": "menu:ask"}],
+    [{"text": "🎯 Make a plan", "callback_data": "menu:plan"},
      {"text": "🤖 Ask AI", "callback_data": "menu:ai"}],
     [{"text": "📅 Today", "callback_data": "menu:today"},
      {"text": "⭐ Premium", "callback_data": "menu:premium"}],
@@ -152,6 +161,8 @@ class Bot:
             "/bringback": lambda: self._resurface(user_id, chat_id, arg, now),
             "/reminders": lambda: self._reminders(user_id, now),
             "/ai": lambda: self._ai(user_id, arg, now),
+            "/ask": lambda: self._ask(user_id, arg, now),
+            "/plan": lambda: self._plan(user_id, chat_id, arg, now),
             "/grant": lambda: self._grant(user_id, arg),
             "/feedback": lambda: self._feedback(user_id, username, arg, now),
             "/stats": lambda: self._stats(user_id),
@@ -172,6 +183,9 @@ class Bot:
     def _pricing(self) -> Reply:
         c = self.config
         return Reply(
+            "Not another chatbot: this remembers your links and acts on "
+            "them — /ask answers from your library, /plan turns a goal "
+            "into timed reminders.\n"
             "Free: "
             f"{c.free_link_limit} links, {c.free_reminder_limit} reminders, "
             f"{c.free_ai_per_day} AI questions/day.\n"
@@ -361,6 +375,16 @@ class Bot:
             "menu:reminders": lambda: self._reminders(user_id, now),
             "menu:ai": lambda: Reply("Ask me anything:\n/ai <your question>",
                                      buttons=MENU_BUTTONS),
+            "menu:ask": lambda: Reply(
+                "🧠 Ask YOUR saved links (not the open internet):\n"
+                "/ask what did I save about pricing?\n"
+                "I answer from your library and cite link ids like [#3].",
+                buttons=MENU_BUTTONS),
+            "menu:plan": lambda: Reply(
+                "🎯 Turn a goal into action:\n"
+                "/plan learn Python in 7 days\n"
+                "I build timed reminders from your saved links.",
+                buttons=MENU_BUTTONS),
             "menu:today": lambda: self._today(user_id, now),
             "menu:premium": lambda: self._premium(user_id, now),
             "menu:random": lambda: self._random(user_id),
@@ -598,11 +622,15 @@ class Bot:
         if is_new:
             return Reply(
                 "Welcome to Manas Link AI! 👋\n"
-                "Save links, bring them back when you need them, ask AI.\n"
-                "Quick start — tap each step:",
+                "Not another chatbot. ChatGPT answers and forgets; I "
+                "remember YOUR links, bring them back at the right time, "
+                "and act — /ask answers from your library, /plan turns a "
+                "goal into reminders.\nQuick start — tap each step:",
                 buttons=ONBOARD_BUTTONS)
         return Reply(
-            "Welcome back! Save links, bring them back with reminders, ask AI.\n"
+            "Welcome back! I remember your links and act on them: "
+            "/ask <question> answers from your library, /plan <goal> "
+            "creates timed reminders.\n"
             "Free plan included. Tap a button or just send a link to save it.",
             buttons=MENU_BUTTONS)
 
@@ -615,9 +643,11 @@ class Bot:
             "2": ("2️⃣ Bring it back: /resurface <id> 1440 returns a saved "
                   "link tomorrow. Reminders speak human too:\n"
                   "/remind tomorrow 9am Call home\n/remind in 2h Drink water"),
-            "3": ("3️⃣ Ask AI: /ai <question>, or /summarize <id> for an AI "
-                  "summary of a saved link. Free plan included; "
-                  "Premium (100 Stars/30 days) removes limits: /premium"),
+            "3": ("3️⃣ Solve, don't just chat: /ask <question> answers from "
+                  "YOUR saved links with citations, /plan <goal> creates "
+                  "timed reminders, /summarize <id> summarises a link. "
+                  "Free plan included; Premium (100 Stars/30 days) "
+                  "removes limits: /premium"),
         }
         if step == "done":
             self.db.set_onboarded(user_id)
@@ -716,6 +746,133 @@ class Bot:
         head = title or link["title"] or link["url"]
         return Reply(f"📝 Summary of #{link_id} {head}\n{link['url']}\n\n"
                      + answer[:3500])
+
+
+    # --- differentiator: memory + action (not normal AI chat) ----------
+    _STOP = {"what", "did", "does", "the", "and", "for", "with", "about",
+             "that", "this", "from", "have", "saved", "save", "link",
+             "links", "how", "can", "you", "your", "mine", "into", "learn"}
+
+    def _relevant_links(self, user_id: int, text: str, limit: int = 8):
+        """Rank the user's OWN links by overlap with text (title/url/tags)."""
+        rows = self.db.list_links(user_id, limit=200)
+        words = [w for w in re.findall(r"[a-z0-9]+", text.lower())
+                 if len(w) > 2 and w not in self._STOP]
+        scored = []
+        for r in rows:
+            hay = f"{r['title']} {r['url']} {r['tags'] or ''}".lower()
+            score = sum(3 if w in (r["tags"] or "") else 2 if w in r["title"].lower()
+                        else 1 for w in words if w in hay)
+            scored.append((score, r))
+        scored.sort(key=lambda x: (-x[0], -x[1]["id"]))
+        hits = [r for sc, r in scored if sc > 0][:limit]
+        return hits or [r for _, r in scored[:limit]]
+
+    def _ai_gate(self, user_id: int, now: int) -> str | None:
+        if self.ai is None or not getattr(self.ai, "enabled", False):
+            return "AI is not enabled on this bot yet."
+        if (not self.db.is_premium(user_id, now)
+                and self.db.ai_count_today(user_id, self._day(now))
+                >= self.config.free_ai_per_day):
+            return "Free AI limit reached for today. /premium for unlimited."
+        return None
+
+    def _ask(self, user_id: int, arg: str, now: int) -> Reply:
+        """Answer from the user's saved library, citing link ids."""
+        if not arg:
+            return Reply("Usage: /ask <question> — I answer from YOUR saved "
+                         "links and cite them, e.g. /ask what did I save "
+                         "about pricing?")
+        if self.db.count_links(user_id) == 0:
+            return Reply("Your library is empty, so there is nothing to ask "
+                         "yet. Send me a link to save it first — then /ask "
+                         "answers from your own saved links, not generic chat.")
+        gate = self._ai_gate(user_id, now)
+        if gate:
+            return Reply(gate)
+        rows = self._relevant_links(user_id, arg)
+        context = "\n".join(
+            f"[#{r['id']}] {r['title'] or '(no title)'} — {r['url']}"
+            + (f" tags: {r['tags']}" if r["tags"] else "") for r in rows)
+        prompt = (
+            "You are Manas Link AI, a problem-solver with memory. Answer the "
+            "user's question USING ONLY their saved links listed below. Cite "
+            "every claim with its link id like [#3]. If the saved links do "
+            "not contain the answer, say so plainly and suggest what to save "
+            "next. Be concrete and action-oriented.\n\n"
+            f"Saved links:\n{context}\n\nQuestion: {arg}")
+        try:
+            answer = self.ai.ask(prompt)
+        except Exception as exc:
+            return Reply(f"AI unavailable right now ({type(exc).__name__}). Try later.")
+        self.db.bump_ai(user_id, self._day(now))
+        sources = "\n".join(self._fmt_link(r) for r in rows)
+        return Reply(f"🧠 From your saved links:\n{answer[:3000]}\n\n"
+                     f"Sources:\n{sources}")
+
+    def _plan(self, user_id: int, chat_id: int, arg: str, now: int) -> Reply:
+        """Turn a goal into timed reminders built from saved links."""
+        if not arg:
+            return Reply("Usage: /plan <goal>  e.g. /plan learn Python in 7 days\n"
+                         "I create timed reminders from your saved links.")
+        if self.db.count_links(user_id) == 0:
+            return Reply("Save a few links for this goal first (paste a URL, "
+                         "add #tags), then /plan builds your reminder plan "
+                         "from them.")
+        days = 7
+        m = re.search(r"\bin\s+(\d{1,2})\s*days?\b", arg, re.I)
+        if m:
+            days = max(1, min(30, int(m.group(1))))
+        goal = re.sub(r"\bin\s+\d{1,2}\s*days?\b", "", arg, flags=re.I).strip()
+        offsets = sorted({1, max(1, days // 2), days})  # start / middle / finish
+        pending = self.db.count_pending_reminders(user_id)
+        if (not self.db.is_premium(user_id, now)
+                and pending + len(offsets) > self.config.free_reminder_limit):
+            return Reply(
+                f"This plan needs {len(offsets)} reminder slots; free plan "
+                f"allows {self.config.free_reminder_limit} pending "
+                f"(you have {pending}). Finish some (/reminders) or "
+                "/premium for unlimited.")
+        rows = self._relevant_links(user_id, goal, limit=len(offsets))
+        steps = None
+        if not self._ai_gate(user_id, now):
+            context = "\n".join(f"[#{r['id']}] {r['title'] or r['url']}"
+                                 for r in rows)
+            try:
+                raw = self.ai.ask(
+                    "Give exactly 3 short action steps (one per line, no "
+                    f"numbering) to achieve this goal: {goal}\n"
+                    f"Use these saved links where relevant:\n{context}")
+                lines = [re.sub(r"^[-*\d.)\s]+", "", ln).strip()
+                         for ln in raw.splitlines() if ln.strip()]
+                if len(lines) >= len(offsets):
+                    steps = lines[:len(offsets)]
+                    self.db.bump_ai(user_id, self._day(now))
+            except Exception:
+                steps = None
+        if not steps:
+            steps = [f"Start: open your saved material and take the first step on: {goal}",
+                     f"Continue: review progress and go deeper on: {goal}",
+                     f"Finish: complete and review what you achieved on: {goal}"][:len(offsets)]
+        # 9am IST on each offset day
+        local = datetime.fromtimestamp(now, tz=IST)
+        created = []
+        for i, (off, step) in enumerate(zip(offsets, steps)):
+            due_dt = (local + timedelta(days=off)).replace(
+                hour=9, minute=0, second=0, microsecond=0)
+            due = int(due_dt.timestamp())
+            link = rows[i % len(rows)] if rows else None
+            link_note = (f" Use link #{link['id']}: "
+                         f"{link['title'] + ' - ' if link['title'] else ''}{link['url']}"
+                         if link else "")
+            text = f"🎯 Plan '{goal}' step {i+1}/{len(offsets)}: {step}{link_note}"
+            rid = self.db.add_reminder(user_id, chat_id, text, due, now=now)
+            created.append(f"⏰ Day {off} ({due_dt.strftime('%d %b %I:%M %p IST')}) "
+                           f"reminder #{rid}: {step}"
+                           + (f" [#{link['id']}]" if link else ""))
+        return Reply(f"🎯 Plan created for: {goal} ({days} days)\n"
+                     + "\n".join(created)
+                     + "\nI will remind you here — action, not just chat. /reminders")
 
     # --- AI --------------------------------------------------------------
     def _ai(self, user_id: int, prompt: str, now: int) -> Reply:

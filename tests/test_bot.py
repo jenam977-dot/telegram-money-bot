@@ -370,3 +370,65 @@ class TestCommands(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PlanAI:
+    enabled = True
+    def __init__(self): self.calls = []
+    def ask(self, prompt):
+        self.calls.append(prompt)
+        if "action steps" in prompt:
+            return "Watch the basics\nBuild a small project\nReview and ship it"
+        return "From [#1] pricing starts low."
+
+
+class TestAskPlan(unittest.TestCase):
+    def setUp(self):
+        cfg = Config(free_link_limit=20, free_reminder_limit=5,
+                     free_ai_per_day=5, admin_ids={999})
+        self.bot = Bot(db=DB(":memory:"), config=cfg, ai=PlanAI())
+
+    def say(self, text, user=1):
+        return self.bot.handle(user, user, text, username="manas", now=NOW)
+
+    def test_ask_cites_own_links_and_isolation(self):
+        self.assertIn("library is empty", self.say("/ask pricing?").text)
+        self.say("/save https://example.com/pricing Pricing guide #money")
+        self.say("/save https://example.com/cooking Cooking tips #food")
+        self.say("/save https://other.example/secret Pricing secret", user=2)
+        r = self.say("/ask what did I save about pricing?")
+        self.assertIn("[#1]", r.text)
+        self.assertIn("Sources:", r.text)
+        self.assertNotIn("secret", r.text)
+        prompt = self.bot.ai.calls[-1]
+        self.assertIn("[#1]", prompt)
+        self.assertNotIn("other.example", prompt)
+        self.assertIn("Not another chatbot", self.say("/help").text)
+        self.assertIn("/ask", self.say("/help").text)
+        self.assertIn("not another chatbot", self.say("/pricing").text.lower())
+
+    def test_plan_creates_reminders_from_links(self):
+        self.assertIn("Save a few links", self.say("/plan learn Python").text)
+        self.say("/save https://example.com/python Python tutorial #python")
+        r = self.say("/plan learn Python in 7 days")
+        self.assertIn("Plan created", r.text)
+        self.assertIn("[#1]", r.text)
+        rems = self.bot.db.list_reminders(1)
+        self.assertEqual(len(rems), 3)
+        self.assertTrue(all("Plan 'learn Python'" in x["text"] for x in rems))
+        self.assertTrue(all("example.com/python" in x["text"] for x in rems))
+        # due 9am IST day offsets increasing
+        dues = [x["due_at"] for x in rems]
+        self.assertEqual(dues, sorted(dues))
+        # menu callbacks
+        self.assertIn("/ask", self.bot.handle_callback(1, 1, "menu:ask", now=NOW).text)
+        self.assertIn("/plan", self.bot.handle_callback(1, 1, "menu:plan", now=NOW).text)
+
+    def test_plan_free_reminder_limit(self):
+        cfg = Config(free_link_limit=20, free_reminder_limit=2,
+                     free_ai_per_day=5, admin_ids={999})
+        bot = Bot(db=DB(":memory:"), config=cfg, ai=PlanAI())
+        bot.handle(1, 1, "/save https://example.com/x X", now=NOW)
+        r = bot.handle(1, 1, "/plan goal in 7 days", now=NOW)
+        self.assertIn("reminder slots", r.text)
+        self.assertEqual(bot.db.count_pending_reminders(1), 0)
