@@ -73,7 +73,7 @@ found by messaging @userinfobot; put it in `BOT_ADMIN_IDS`.
 ### 3. Run
 
 ```bash
-python3 -m unittest discover -s tests -v   # 18 tests, no token needed
+python3 -m unittest discover -s tests -v   # 19 tests, no token needed
 python3 -m telegram_money_bot
 ```
 
